@@ -1,3 +1,4 @@
+import AppKit
 import BenchmarkCore
 import Foundation
 import Testing
@@ -280,4 +281,22 @@ func damagedHistoryDoesNotHideOtherRuns() throws {
     #expect(model.records.map(\.started) == model.records.map(\.started).sorted(by: >))
     #expect(model.error?.contains(first.lastPathComponent) == true)
     #expect(try String(contentsOf: damaged, encoding: .utf8) == "incomplete JSON")
+}
+
+@Test @MainActor
+func dockIconPreservesDetailAndNativeTransparentPadding() throws {
+    let image = Branding.dockIcon
+    var bounds = NSRect(origin: .zero, size: image.size)
+    let cgImage = try #require(image.cgImage(forProposedRect: &bounds, context: nil, hints: nil))
+    #expect(cgImage.width >= 512)
+    let bitmap = NSBitmapImageRep(cgImage: cgImage)
+    let visible = (0..<bitmap.pixelsWide).filter {
+        (bitmap.colorAt(x: $0, y: bitmap.pixelsHigh / 2)?.alphaComponent ?? 0) > 0.5
+    }
+    let first = try #require(visible.first)
+    let last = try #require(visible.last)
+    let inset = Double(first) / Double(bitmap.pixelsWide)
+    let coverage = Double(last - first + 1) / Double(bitmap.pixelsWide)
+    #expect((0.08...0.12).contains(inset))
+    #expect((0.78...0.82).contains(coverage))
 }
