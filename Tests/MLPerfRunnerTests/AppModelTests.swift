@@ -1,0 +1,283 @@
+import BenchmarkCore
+import Foundation
+import Testing
+@testable import MLPerfRunner
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MLPERF_TEST_RUNTIME_DIR"] != nil))
+@MainActor
+func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["MLPERF_TEST_RUNTIME_DIR"])
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfRunnerTests-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    let root = URL(fileURLWithPath: path)
+    let model = AppModel(root: root, storage: storage)
+    #expect(model.setupError == nil)
+    #expect(model.runConfigs.count == 4)
+    #expect(model.canCheck)
+    model.start(.enumerate)
+    let deadline = Date().addingTimeInterval(60)
+    while model.isRunning && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    if model.isRunning {
+        model.stop()
+        Issue.record("Device check exceeded 60 seconds")
+        while model.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+    }
+    #expect(model.error == nil)
+    #expect(model.status == "Devices verified")
+    #expect(model.runConfigs.allSatisfy { model.probes[$0.id] == .supported })
+    let record = try #require(model.records.first)
+    let log = try String(contentsOf: record.directory.appendingPathComponent("console.log"), encoding: .utf8)
+    #expect(log.contains("Device ID:"))
+    #expect(record.exitCode == 0)
+    let restored = AppModel(root: root, storage: storage)
+    #expect(restored.records.count == 1)
+    #expect(restored.records.first?.status == "Devices verified")
+    #expect(restored.probes.isEmpty)
+    // Enumeration must not fetch the multi-gigabyte model weights.
+    let cache = storage.appendingPathComponent("Cache")
+    let enumerator = try #require(FileManager.default.enumerator(at: cache, includingPropertiesForKeys: [.fileSizeKey]))
+    var bytes = 0
+    for file in enumerator.allObjects.compactMap({ $0 as? URL }) {
+        bytes += try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        #expect(!file.lastPathComponent.contains("safetensors"))
+    }
+    #expect(bytes < 200_000_000)
+}
+
+private func fakeRuntime(
+    at root: URL, failingConfig: Int? = nil, slow: Bool = false, executorProgress: Bool = false
+) throws {
+    let paths = [
+        "agentic/qwen3/macOS_MLX_GPU.json",
+        "image-gen/flux2klein/macOS_MLX_GPU.json",
+        "llm/phi4mini/macOS_MLX_GPU.json",
+        "llm/qwen3/macOS_MLX_GPU.json"
+    ]
+    for path in paths {
+        let data = Data("""
+        {"SystemConfig":{"Comment":"Fixture"},"Scenarios":[
+        {"Name":"qwen3","Models":[{"ModelName":"Qwen3"}],"ExecutionProviders":[{"Name":"MLX"}]}]}
+        """.utf8)
+        for prefix in ["", "catalog/"] {
+            let url = root.appendingPathComponent(prefix + path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+    }
+    try JSONSerialization.data(withJSONObject: [
+        "version": "2.5", "platform": "macos", "catalogRevision": "fixture",
+        "packagedConfigs": paths
+    ]).write(to: root.appendingPathComponent("installation.json"))
+    let executable = root.appendingPathComponent("mlperf-mac")
+    try Data("""
+    #!/bin/sh
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --config) config="$2"; shift 2 ;;
+        --output-dir) output="$2"; shift 2 ;;
+        --prompts) prompts="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    printf '%s\\n%s\\n' "$config" "$prompts" > "$output/invocation.txt"
+    echo RUN_STARTED
+    echo 'Downloading necessary files...'
+    echo 'Download safetensors.zip (Task 3/51) finished in 00:02:40.000 seconds'
+    \(executorProgress ? "/bin/sleep 1\necho '[12-14-2026 13:20:38.067] qwen3 INFO  - power_begin' > \"$output/qwen3_executor.log\"" : "")
+    \(slow ? "exec /bin/sleep 30" : "")
+    \(failingConfig.map { "case \"$output\" in */config-\($0)) exit 7 ;; esac" } ?? "")
+    echo 'Device ID: 0, Device Name: Test GPU'
+    """.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    try #require(FileManager.default.isExecutableFile(atPath: executable.path))
+}
+
+@MainActor
+private func waitForCompletion(_ model: AppModel) async throws {
+    let deadline = Date().addingTimeInterval(15)
+    while model.isRunning && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    if model.isRunning {
+        model.stop()
+        Issue.record("Suite did not complete before timeout")
+        while model.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+    }
+}
+
+@Test @MainActor
+func baseRunExecutesAllConfigsWithBasePromptsAndIsOneHistoryEntry() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfSuite-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    try #require(model.canRun, "Setup: \(model.setupError ?? "ready"); configs: \(model.configs.count); chip: \(model.hardware.architecture); GPU: \(model.hardware.gpu ?? "none")")
+    model.start(.benchmark)
+    try await waitForCompletion(model)
+    #expect(model.status == "Completed")
+    #expect(model.error == nil)
+    #expect(model.records.count == 1)
+    let record = try #require(model.records.first)
+    #expect(record.configID.components(separatedBy: "\n") == model.runConfigs.map(\.id))
+    #expect(record.directory.lastPathComponent.hasPrefix("Platform Base - "))
+    let restored = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    #expect(restored.records.first?.directory == record.directory)
+    for (index, config) in model.runConfigs.enumerated() {
+        let output = record.directory.appendingPathComponent("config-\(index + 1)")
+        let invocation = try String(contentsOf: output.appendingPathComponent("invocation.txt"), encoding: .utf8)
+        #expect(invocation == "\(root.appendingPathComponent(config.id).path)\nbase\n")
+    }
+}
+
+@Test @MainActor
+func runFoldersGroupByPurposeAndSortChronologicallyWithoutOverwriting() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfNames-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    let calendar = Calendar(identifier: .gregorian)
+    let started = try #require(calendar.date(from: DateComponents(
+        year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, nanosecond: 500_000_000
+    )))
+    let first = try RunRecord.createDirectory(in: storage, mode: .benchmark, started: started)
+    let later = try RunRecord.createDirectory(in: storage, mode: .benchmark, started: started.addingTimeInterval(60))
+    let check = try RunRecord.createDirectory(in: storage, mode: .enumerate, started: started)
+    #expect(first.lastPathComponent == "Platform Base - 2026-01-02_03-04-05.500")
+    #expect(later.lastPathComponent == "Platform Base - 2026-01-02_03-05-05.500")
+    #expect(check.lastPathComponent == "Platform Base Device Check - 2026-01-02_03-04-05.500")
+    #expect([check, later, first].map(\.lastPathComponent).sorted() == [first, later, check].map(\.lastPathComponent))
+    let sentinel = first.appendingPathComponent("console.log")
+    try Data("existing run".utf8).write(to: sentinel)
+    let collision = try RunRecord.createDirectory(in: storage, mode: .benchmark, started: started)
+    #expect(collision.lastPathComponent == "\(first.lastPathComponent) - 2")
+    #expect(try String(contentsOf: sentinel, encoding: .utf8) == "existing run")
+
+    let legacy = storage.appendingPathComponent("Runs").appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+    let record = RunRecord(
+        id: UUID().uuidString, configID: "fixture", title: "Base benchmark", mode: "benchmark",
+        started: started, status: "Completed", directory: legacy
+    )
+    try JSONEncoder().encode(record).write(to: legacy.appendingPathComponent("run.json"))
+    let model = AppModel(root: storage.appendingPathComponent("no-runtime"), storage: storage)
+    #expect(model.records.first?.directory == legacy)
+}
+
+@Test @MainActor
+func failedConfigStopsTheQueueWithoutReportingSuiteSuccess() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfSuite-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root, failingConfig: 2)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    try #require(model.canRun, "Setup: \(model.setupError ?? "ready"); configs: \(model.configs.count)")
+    model.start(.benchmark)
+    try await waitForCompletion(model)
+    #expect(model.status == "Failed (exit 7)")
+    #expect(model.error != nil)
+    let record = try #require(model.records.first)
+    #expect(record.exitCode == 7)
+    #expect(!FileManager.default.fileExists(atPath: record.directory.appendingPathComponent("config-3").path))
+}
+
+@Test @MainActor
+func cancellingSuiteDoesNotStartLaterConfigs() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfSuite-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root, slow: true)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    try #require(model.canRun, "Setup: \(model.setupError ?? "ready"); configs: \(model.configs.count)")
+    model.start(.benchmark)
+    let deadline = Date().addingTimeInterval(5)
+    while model.progressFraction == nil && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(model.status == "Downloading Qwen 3 8B and required assets")
+    #expect(model.progressFraction == 3.0 / 51.0)
+    #expect(model.progressContext == "Config 1/4 · Agentic")
+    model.stop()
+    try await waitForCompletion(model)
+    #expect(model.status == "Cancelled")
+    let record = try #require(model.records.first)
+    #expect(!FileManager.default.fileExists(atPath: record.directory.appendingPathComponent("config-2").path))
+}
+
+@Test @MainActor
+func fileOnlyExecutorProgressReachesTheCuratedStatusWithoutStdout() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfProgress-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root, slow: true, executorProgress: true)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    try #require(model.canRun)
+    model.start(.benchmark)
+    let deadline = Date().addingTimeInterval(5)
+    while !model.status.hasPrefix("Running inference") && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(model.status == "Running inference 1 for Qwen 3 8B", "Status: \(model.status); warning: \(model.progressWarning ?? "none")")
+    let active = try #require(model.records.first)
+    let executorLog = active.directory.appendingPathComponent("config-1/qwen3_executor.log")
+    #expect(FileManager.default.fileExists(atPath: executorLog.path))
+    #expect(model.progressFraction == nil)
+    model.stop()
+    try await waitForCompletion(model)
+    #expect(model.status == "Cancelled")
+}
+
+@Test @MainActor
+func missingRuntimeIsAnExplicitNonRunnableSetupState() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let model = AppModel(root: directory, storage: directory)
+    #expect(model.setupError != nil)
+    #expect(model.configs.isEmpty)
+    #expect(!model.canRun)
+    #expect(!model.canCheck)
+}
+
+@Test @MainActor
+func damagedHistoryDoesNotHideOtherRuns() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfHistory-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    let runs = storage.appendingPathComponent("Runs")
+    for index in 0..<3 {
+        let directory = runs.appendingPathComponent("run-\(index)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let record = RunRecord(
+            id: "\(index)", configID: "fixture", title: "Base benchmark", mode: "benchmark",
+            started: Date(timeIntervalSince1970: Double(index)), status: "Completed", directory: directory
+        )
+        try JSONEncoder().encode(record).write(to: directory.appendingPathComponent("run.json"))
+    }
+    let first = try #require(FileManager.default.contentsOfDirectory(at: runs, includingPropertiesForKeys: nil).first)
+    let damaged = first.appendingPathComponent("run.json")
+    try Data("incomplete JSON".utf8).write(to: damaged)
+    let model = AppModel(root: storage.appendingPathComponent("no-runtime"), storage: storage)
+    #expect(model.records.count == 2)
+    #expect(model.records.map(\.started) == model.records.map(\.started).sorted(by: >))
+    #expect(model.error?.contains(first.lastPathComponent) == true)
+    #expect(try String(contentsOf: damaged, encoding: .utf8) == "incomplete JSON")
+}

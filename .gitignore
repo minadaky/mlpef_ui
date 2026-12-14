@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+.runtime/
+.DS_Store
+__pycache__/

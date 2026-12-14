@@ -1,2 +1,146 @@
-# mlpef_ui
-Test UI for mlperf client
+# MLPerf Runner
+
+A small, native macOS frontend for **MLPerf Client 2.5**. SwiftUI owns the
+interface; the official, unmodified client owns downloads, inference, and results.
+There is no source or library dependency on MLPerf Client.
+
+## Run on a Mac
+
+Requires **Apple silicon, macOS 14+, Xcode 16+ command-line tools, and Python 3**.
+
+```sh
+python3 scripts/setup-runtime.py --platform macos
+bash scripts/build-app.sh --open
+```
+
+Setup downloads the official [2.5 CLI release](https://github.com/mlcommons/mlperf_client/releases/tag/v2.5),
+verifies its pinned SHA-256, and installs it under `.runtime/mlperf-2.5/macos/`.
+It also downloads the full upstream config catalog from a pinned source revision,
+verifying each Git blob. The executable, licenses, and runnable configs come from
+the release ZIP, not the source catalog. **No runtime, config downloads, or model
+weights are checked in.** Setup stages downloads before installing; an incomplete
+installation is never presented as ready. It refuses to overwrite an existing
+installation; move that exact platform directory aside to reinstall.
+
+The app is built at `.build/MLPerf Runner.app` and ad-hoc signed for local use.
+Its build-time runtime path points into this checkout, so keep the checkout in
+place or rebuild after moving it. For development, `swift run MLPerfRunner` also
+works from the repository root. Set `MLPERF_RUNTIME_DIR` when launching the
+executable directly to use a different installation directory.
+
+## Interface
+
+- **One page, one Mac run:** no sidebar, execution-path picker, model picker, or
+  extended-run option. **Run base benchmark** queues every standard Mac MLX
+  config with `--prompts base`, using the official configs without modification.
+  Models and workloads are listed before running:
+
+  | Model | Workloads |
+  | --- | --- |
+  | Qwen 3 8B | Language generation and agentic |
+  | Phi 4 Mini | Language generation |
+  | FLUX.2 Klein 4B | Image generation |
+
+- **Advanced disclosure:** search the complete catalog, filter by workload and
+  category, and toggle hardware matching. Each config is marked as included in
+  the base run or not. This is a browser, not a per-model run selector; alternate
+  backends, extended configs, experimental configs, and other platforms are not
+  part of the base run. **Show config** reveals the original JSON in Finder.
+  The raw **Activity & command** log is also here, collapsed by default.
+- **Hardware detection:** CPU, Apple-silicon architecture (including Rosetta),
+  physical memory, macOS version, and Metal GPU are queried locally. A hardware
+  match is deliberately not a promise of sufficient model memory or provider
+  support. Intel Macs cannot run this official arm64 runtime.
+- **Check device:** explicitly invokes `--enumerate-devices` for each base config, which can download
+  provider dependencies but not model weights. Only a successful exit plus a
+  supported device listing is treated as verified; empty/failed checks remain
+  inconclusive. Verification is per config and resets when the app restarts.
+- **Real runs:** runs the four base configs sequentially with a shared cache,
+  isolated result directories, live stdout/stderr, and cancellation. A failure
+  stops the queue rather than presenting a partial run as successful. The entire
+  suite is one history entry; history is a disclosure on the same page. Use
+  **Show files** to inspect MLPerf's own result files. Cancellation escalates to
+  the client's private process group if its subprocesses keep running. A damaged
+  history entry is reported without hiding other readable runs.
+- **Curated footer:** always-visible download/file counts, unpacking,
+  verification, model preparation, inference calls, and agentic tool execution.
+  The UI reads per-config executor logs because inference events are not emitted
+  to stdout. Counts include warmup/repeat inference calls; the CLI does not expose
+  a reliable selected-run prompt total, so validation-reference counts are never
+  presented as a prompt total. File progress is not a byte-based estimate for the
+  entire download. Full command output remains under **Advanced**.
+
+The CLI downloads only the assets required by the config currently being run:
+model files, tokenizers, selected prompts, verification data, and execution-provider
+dependencies. Browsing the catalog downloads no model weights. Normal download
+behavior reuses cached files; adding models to a suite naturally adds their required
+downloads. A config-provided archive can contain multiple files.
+
+Before a benchmark starts, a confirmation explains the potentially multi-GB
+downloads and resource use. Review the upstream licenses with **View licenses**.
+The interface does not accept licenses on your behalf. Agentic configurations
+can execute generated Python via upstream tools; use only in a suitable environment.
+The UI does not upload results; the client downloads its own dependencies.
+
+Writable data lives outside both the source tree and runtime:
+
+```text
+~/Library/Application Support/MLPerf Runner/
+  Cache/                   # client-managed models and execution providers
+  Runs/Platform Base - 2026-12-14_13-54-13.171/
+    run.json               # frontend run metadata
+    console.log            # full suite log, with config/command boundaries
+    config-1/              # first config's log and original client results
+    config-2/              # second config's log and original client results
+    ...
+```
+
+New run folders use a purpose label followed by local date/time in
+`yyyy-MM-dd_HH-mm-ss.SSS` order, so names group by purpose and sort chronologically
+within each group. Device checks use `Platform Base Device Check`. A numeric
+suffix prevents overwriting if timestamps collide. Existing UUID-named runs
+remain unchanged and continue to appear in history.
+
+## Windows scope
+
+The Windows UI is intentionally deferred until the Mac interaction is approved.
+The downloader is ready for either official Windows CLI architecture:
+
+```sh
+python3 scripts/setup-runtime.py --platform windows-x64
+python3 scripts/setup-runtime.py --platform windows-arm64
+```
+
+These install separate, ignored runtime directories and do not implement a
+Windows frontend. The intended Windows UX has two top-level paths: WindowsML
+(platform) and device-matched IHV optimized, backed by runtime device enumeration.
+No Windows compatibility is claimed by this Mac prototype.
+
+## Development
+
+```sh
+swift test
+bash scripts/build-app.sh
+```
+
+For an integration check against the downloaded runtime (device enumeration only,
+no model inference):
+
+```sh
+MLPERF_TEST_RUNTIME_DIR="$PWD/.runtime/mlperf-2.5/macos" swift test
+```
+
+The Swift package has no third-party dependencies. Tests cover config
+classification, hardware exclusions, exact CLI arguments, device-check parsing,
+process output, launch failure, suite sequencing, curated progress and log
+tailing, failure/cancellation stopping the queue, and persisted run history. The
+optional integration check may download provider dependencies. A full benchmark
+requires large model downloads and is intentionally not run by setup, build, or tests.
+
+This is an independent prototype, not an official MLCommons application or a
+claim of submission-compliant results.
+
+The application icon is the unmodified
+[upstream MLPerf macOS icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.icns),
+used for the app bundle, Dock, and header. Its source attribution and upstream
+Apache 2.0 license are in `Sources/MLPerfRunner/Resources/`.
