@@ -6,33 +6,43 @@ There is no source or library dependency on MLPerf Client.
 
 ## Run on a Mac
 
-Requires **Apple silicon, macOS 14+, Xcode 16+ command-line tools, and Python 3**.
+Requires **Apple silicon, macOS 14+, and Xcode 16+ command-line tools** to build.
 
 ```sh
-python3 scripts/setup-runtime.py --platform macos
 bash scripts/build-app.sh --open
 ```
 
-Setup downloads the official [2.5 CLI release](https://github.com/mlcommons/mlperf_client/releases/tag/v2.5),
-verifies its pinned SHA-256, and installs it under `.runtime/mlperf-2.5/macos/`.
-It also downloads the full upstream config catalog from a pinned source revision,
+When the runtime is missing, choose **Download MLPerf Client** in the app.
+The native installer downloads the official [2.5 CLI release](https://github.com/mlcommons/mlperf_client/releases/tag/v2.5),
+verifies its pinned SHA-256, and installs it under
+`~/Library/Application Support/MLPerf Runner/Runtime/2.5/macos/`, shared across builds
+and worktrees. It also downloads the full upstream config catalog from a pinned source revision,
 verifying each Git blob. The executable, licenses, and runnable configs come from
 the release ZIP, not the source catalog. **No runtime, config downloads, or model
-weights are checked in.** Setup stages downloads before installing; an incomplete
-installation is never presented as ready. It refuses to overwrite an existing
-installation; move that exact platform directory aside to reinstall.
+weights are checked in.** Installation shows phase/catalog progress, supports cancellation and retry, and stages
+downloads before publishing; an incomplete installation is never presented as ready.
+A shared install lock prevents simultaneous installers from racing. It refuses to
+overwrite an existing installation; choose **Reload**, or move that exact platform
+directory aside if it is damaged. Viewing saved results does not require a runtime.
+Release URLs, checksums, and the catalog revision live in the bundled
+`Sources/MLPerfRunner/Resources/runtime.json`; no floating “latest” release is used.
 
 The app is built at `.build/MLPerf Runner.app` and ad-hoc signed for local use.
-Its build-time runtime path points into this checkout, so keep the checkout in
-place or rebuild after moving it. For development, `swift run MLPerfRunner` also
-works from the repository root. Set `MLPERF_RUNTIME_DIR` when launching the
-executable directly to use a different installation directory.
+For development, `swift run MLPerfRunner` also works from the repository root.
+Set `MLPERF_RUNTIME_DIR` when launching the executable directly to use a different
+installation directory; the app does not install into an override path. Existing
+checkout-local installations are unchanged and can be used through this override.
+The optional `python3 scripts/setup-runtime.py --platform macos` command uses the
+same manifest and shared destination; Python 3 is needed only for that script.
 
 ## Interface
 
 - **One page, one Mac run:** no sidebar, execution-path picker, model picker, or
   extended-run option. **Run base benchmark** queues every standard Mac MLX
   config with `--prompts base`, using the official configs without modification.
+  The button sits at the bottom-right of the Base benchmark card. Run history
+  comes before Advanced; the compact footer shows live status on the left and
+  grey run context on the right.
   Models and workloads are listed before running:
 
   | Model | Workloads |
@@ -43,25 +53,40 @@ executable directly to use a different installation directory.
 
 - **Advanced disclosure:** search the complete catalog, filter by workload and
   category, and toggle hardware matching. Each config is marked as included in
-  the base run or not. This is a browser, not a per-model run selector; alternate
-  backends, extended configs, experimental configs, and other platforms are not
-  part of the base run. **Show config** reveals the original JSON in Finder.
+  the base run or not. **Run config** runs one original hardware-matching config
+  included in the installed release, after download/resource-use confirmation.
+  Individual runs use base prompts, the shared cache, and their own history/result
+  folders; they do not change the base suite. Catalog-only configs cannot run.
+  Alternate backends, extended configs, experimental configs, and other platforms
+  are not part of the base run. **Show config** reveals the original JSON in Finder.
   The raw **Activity & command** log is also here, collapsed by default.
+  Disclosure headers are clickable as well as their arrows, including Run history
+  and result details; their appearance is unchanged.
 - **Hardware detection:** CPU, Apple-silicon architecture (including Rosetta),
   physical memory, macOS version, and Metal GPU are queried locally. A hardware
   match is deliberately not a promise of sufficient model memory or provider
   support. Intel Macs cannot run this official arm64 runtime.
-- **Check device:** explicitly invokes `--enumerate-devices` for each base config, which can download
+- **Check device (under Advanced):** optional troubleshooting, not a required step
+  before a benchmark. Explicitly invokes `--enumerate-devices` for each base config, which can download
   provider dependencies but not model weights. Only a successful exit plus a
   supported device listing is treated as verified; empty/failed checks remain
   inconclusive. Verification is per config and resets when the app restarts.
 - **Real runs:** runs the four base configs sequentially with a shared cache,
   isolated result directories, live stdout/stderr, and cancellation. A failure
-  stops the queue rather than presenting a partial run as successful. The entire
-  suite is one history entry; history is a disclosure on the same page. Use
+  stops the queue rather than presenting a partial run as successful.   The entire
+  suite is one history entry; an individual config is its own named entry.
+  History is a disclosure on the same page. Use
   **Show files** to inspect MLPerf's own result files. Cancellation escalates to
   the client's private process group if its subprocesses keep running. A damaged
   history entry is reported without hiding other readable runs.
+- **Completed results:** **View results** in Run history opens a sheet with each
+  model/workload's original MLPerf metrics and units. Expand **Details & categories**
+  for per-category language/agentic metrics, image timings, and recorded run
+  context. Benchmark success and results verification are shown separately; no
+  combined score is invented. Missing or unreadable `config-N/results.json` files
+  are reported per config without hiding the other results. Click a result file
+  path to reveal its original JSON in Finder; its full path is shown on hover.
+  Viewing results makes no downloads or changes to the files.
 - **Curated footer:** always-visible download/file counts, unpacking,
   verification, model preparation, inference calls, and agentic tool execution.
   The UI reads per-config executor logs because inference events are not emitted
@@ -77,7 +102,9 @@ behavior reuses cached files; adding models to a suite naturally adds their requ
 downloads. A config-provided archive can contain multiple files.
 
 Before a benchmark starts, a confirmation explains the potentially multi-GB
-downloads and resource use. Review the upstream licenses with **View licenses**.
+downloads and resource use. Review the upstream licenses with **View licenses**
+in **Help → About MLPerf Runner** (also available from the standard app menu).
+The license button is not part of the main benchmark interface.
 The interface does not accept licenses on your behalf. Agentic configurations
 can execute generated Python via upstream tools; use only in a suitable environment.
 The UI does not upload results; the client downloads its own dependencies.
@@ -86,6 +113,7 @@ Writable data lives outside both the source tree and runtime:
 
 ```text
 ~/Library/Application Support/MLPerf Runner/
+  Runtime/2.5/macos/       # verified client, licenses, and configuration catalog
   Cache/                   # client-managed models and execution providers
   Runs/Platform Base - 2026-12-14_13-54-13.171/
     run.json               # frontend run metadata
@@ -100,6 +128,7 @@ New run folders use a purpose label followed by local date/time in
 within each group. Device checks use `Platform Base Device Check`. A numeric
 suffix prevents overwriting if timestamps collide. Existing UUID-named runs
 remain unchanged and continue to appear in history.
+Individual config benchmarks use `Config Benchmark` as their folder purpose.
 
 ## Windows scope
 
@@ -127,7 +156,7 @@ For an integration check against the downloaded runtime (device enumeration only
 no model inference):
 
 ```sh
-MLPERF_TEST_RUNTIME_DIR="$PWD/.runtime/mlperf-2.5/macos" swift test
+MLPERF_TEST_RUNTIME_DIR="$HOME/Library/Application Support/MLPerf Runner/Runtime/2.5/macos" swift test
 ```
 
 The Swift package has no third-party dependencies. Tests cover config

@@ -94,7 +94,7 @@ public enum CatalogError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidConfig(let path): return "Cannot read configuration: \(path)"
-        case .invalidInstallation: return "Expected an MLPerf Client 2.5 Mac installation. Run the setup script."
+        case .invalidInstallation: return "Expected an MLPerf Client 2.5 Mac installation. Install the client or reload a valid runtime."
         }
     }
 }

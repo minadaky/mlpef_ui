@@ -1,0 +1,19 @@
+{
+  "version": "2.5",
+  "catalogRevision": "d728dde01c4d15307513e74244191eb4d2d302b0",
+  "catalogPrefix": "data/configs/vendors_default/",
+  "assets": {
+    "macos": {
+      "url": "https://github.com/mlcommons/mlperf_client/releases/download/v2.5/mlperf-client-2.5.0-6437f18-macos.zip",
+      "sha256": "ffbf07019845ba0a57d03860803c770ad69096bb8ecd137a95c2ea69b63a1171"
+    },
+    "windows-x64": {
+      "url": "https://github.com/mlcommons/mlperf_client/releases/download/v2.5/mlperf-client-2.5.0-6437f18-windows-x64.zip",
+      "sha256": "18ca1305adcc2b9659e6cb74a48a94ba7be5e1af8326c551e518d994818ca7d0"
+    },
+    "windows-arm64": {
+      "url": "https://github.com/mlcommons/mlperf_client/releases/download/v2.5/mlperf-client-2.5.0-6437f18-windows-arm64.zip",
+      "sha256": "a2b9aee82013caba862c4f51c3840f18eafe616dcbb20eee373925a7979f889a"
+    }
+  }
+}

@@ -4,6 +4,20 @@ import Foundation
 import Testing
 @testable import MLPerfRunner
 
+@Test @MainActor
+func defaultRuntimeUsesSharedStorageAndBundledPinnedManifest() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfShared-\(UUID().uuidString)")
+    let model = AppModel(storage: storage)
+    try #require(ProcessInfo.processInfo.environment["MLPERF_RUNTIME_DIR"] == nil)
+    #expect(model.root == storage.appendingPathComponent("Runtime/2.5/macos", isDirectory: true))
+    #expect(model.usesSharedRuntime)
+    #expect(model.runtimeManifest?.version == "2.5")
+    #expect(model.runtimeManifest?.assets["macos"]?.url.host == "github.com")
+    #expect(model.canInstall == (model.hardware.architecture == "arm64"))
+    #expect(model.records.isEmpty)
+    #expect(model.setupError != nil)
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MLPERF_TEST_RUNTIME_DIR"] != nil))
 @MainActor
 func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {
@@ -51,18 +65,20 @@ func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {
 }
 
 private func fakeRuntime(
-    at root: URL, failingConfig: Int? = nil, slow: Bool = false, executorProgress: Bool = false
+    at root: URL, failingConfig: Int? = nil, slow: Bool = false, executorProgress: Bool = false,
+    additionalConfig: String? = nil
 ) throws {
-    let paths = [
+    var paths = [
         "agentic/qwen3/macOS_MLX_GPU.json",
         "image-gen/flux2klein/macOS_MLX_GPU.json",
         "llm/phi4mini/macOS_MLX_GPU.json",
         "llm/qwen3/macOS_MLX_GPU.json"
     ]
+    if let additionalConfig { paths.append(additionalConfig) }
     for path in paths {
         let data = Data("""
         {"SystemConfig":{"Comment":"Fixture"},"Scenarios":[
-        {"Name":"qwen3","Models":[{"ModelName":"Qwen3"}],"ExecutionProviders":[{"Name":"MLX"}]}]}
+        {"Name":"qwen3","Models":[{"ModelName":"Qwen3"}],"ExecutionProviders":[{"Name":"\(path.contains("llamacpp") ? "llama.cpp" : "MLX")"}]}]}
         """.utf8)
         for prefix in ["", "catalog/"] {
             let url = root.appendingPathComponent(prefix + path)
@@ -137,6 +153,79 @@ func baseRunExecutesAllConfigsWithBasePromptsAndIsOneHistoryEntry() async throws
         let invocation = try String(contentsOf: output.appendingPathComponent("invocation.txt"), encoding: .utf8)
         #expect(invocation == "\(root.appendingPathComponent(config.id).path)\nbase\n")
     }
+}
+
+@Test @MainActor
+func individualReleaseConfigRunsAloneAndPersistsNamedHistory() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfConfig-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    let configID = "llm/qwen3/macOS_llamacpp-Metal_GPU.json"
+    try fakeRuntime(at: root, additionalConfig: configID)
+    let storage = directory.appendingPathComponent("storage")
+    let model = AppModel(root: root, storage: storage)
+    let config = try #require(model.configs.first { $0.id == configID })
+    try #require(model.canRun(config))
+    #expect(model.runConfigs.count == 4)
+    #expect(!model.runConfigs.contains { $0.id == configID })
+    model.start(.benchmark, config: config)
+    #expect(!model.canRun(config))
+    try await waitForCompletion(model)
+    #expect(model.error == nil)
+    #expect(model.status == "Completed")
+    let record = try #require(model.records.first)
+    #expect(model.records.count == 1)
+    #expect(record.configID == configID)
+    #expect(record.title == "Qwen 3 8B · Language · llama.cpp")
+    #expect(record.directory.lastPathComponent.hasPrefix("Config Benchmark - "))
+    let invocation = try String(contentsOf: record.directory.appendingPathComponent("config-1/invocation.txt"), encoding: .utf8)
+    #expect(invocation == "\(root.appendingPathComponent(configID).path)\nbase\n")
+    #expect(!FileManager.default.fileExists(atPath: record.directory.appendingPathComponent("config-2").path))
+    let restored = AppModel(root: root, storage: storage)
+    #expect(restored.records.first?.title == record.title)
+    #expect(restored.records.first?.configID == configID)
+    #expect(restored.runConfigs.count == 4)
+}
+
+@Test @MainActor
+func individualRunsRejectCatalogOnlyUnknownAndUnsupportedConfigs() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfConfigGuard-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root)
+    let configID = "llm/catalog-only/macOS_MLX_GPU.json"
+    let source = root.appendingPathComponent("llm/qwen3/macOS_MLX_GPU.json")
+    let catalogFile = root.appendingPathComponent("catalog/\(configID)")
+    try FileManager.default.createDirectory(at: catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: source, to: catalogFile)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    let catalogOnly = try #require(model.configs.first { $0.id == configID })
+    #expect(!model.canRun(catalogOnly))
+    model.start(.benchmark, config: catalogOnly)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    let unknown = try BenchmarkConfig(
+        id: "llm/unknown/macOS_MLX_GPU.json", data: Data(contentsOf: source), isPackaged: true
+    )
+    #expect(!model.canRun(unknown))
+    model.error = nil
+    model.start(.benchmark, config: unknown)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    let included = try #require(model.runConfigs.first)
+    model.probes[included.id] = .unsupported
+    #expect(!model.canRun(included))
+    model.error = nil
+    model.start(.benchmark, config: included)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    #expect(!model.isRunning)
 }
 
 @Test @MainActor

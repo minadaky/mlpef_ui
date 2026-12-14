@@ -19,8 +19,50 @@ struct MLPerfRunnerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 850)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            RunnerCommands()
         }
+        Window("About MLPerf Runner", id: "about") {
+            AboutView(model: model)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+    }
+}
+
+private struct RunnerCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+        CommandGroup(replacing: .appInfo) {
+            Button("About MLPerf Runner") { openWindow(id: "about") }
+        }
+        CommandGroup(replacing: .help) {
+            Button("About MLPerf Runner") { openWindow(id: "about") }
+        }
+    }
+}
+
+private struct AboutView: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(nsImage: Branding.icon).resizable().frame(width: 64, height: 64)
+            Text("MLPerf Runner").font(.title2.bold())
+            Text("Mac prototype · MLPerf Client 2.5")
+                .font(.callout).foregroundStyle(.secondary)
+            Text("An independent frontend for the official MLPerf Client. Not an official MLCommons application or a claim of submission-compliant results.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("View licenses") { model.reveal(model.root.appendingPathComponent("EULA")) }
+                .disabled(model.setupError != nil)
+            if model.setupError != nil {
+                Text("Install MLPerf Client to view its bundled licenses.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(32)
+        .frame(width: 400)
     }
 }
 
@@ -65,9 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isRunning else { return .terminateNow }
+        guard let model, model.isRunning || model.isInstalling else { return .terminateNow }
         model.onStopped = { sender.reply(toApplicationShouldTerminate: true) }
-        model.stop()
+        if model.isInstalling { model.cancelInstallation() }
+        else { model.stop() }
         return .terminateLater
     }
 }
