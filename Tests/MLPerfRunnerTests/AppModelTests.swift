@@ -4,6 +4,20 @@ import Foundation
 import Testing
 @testable import MLPerfRunner
 
+@Test @MainActor
+func defaultRuntimeUsesSharedStorageAndBundledPinnedManifest() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfShared-\(UUID().uuidString)")
+    let model = AppModel(storage: storage)
+    try #require(ProcessInfo.processInfo.environment["MLPERF_RUNTIME_DIR"] == nil)
+    #expect(model.root == storage.appendingPathComponent("Runtime/2.5/macos", isDirectory: true))
+    #expect(model.usesSharedRuntime)
+    #expect(model.runtimeManifest?.version == "2.5")
+    #expect(model.runtimeManifest?.assets["macos"]?.url.host == "github.com")
+    #expect(model.canInstall == (model.hardware.architecture == "arm64"))
+    #expect(model.records.isEmpty)
+    #expect(model.setupError != nil)
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MLPERF_TEST_RUNTIME_DIR"] != nil))
 @MainActor
 func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {
@@ -51,18 +65,20 @@ func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {
 }
 
 private func fakeRuntime(
-    at root: URL, failingConfig: Int? = nil, slow: Bool = false, executorProgress: Bool = false
+    at root: URL, failingConfig: Int? = nil, slow: Bool = false, executorProgress: Bool = false,
+    additionalConfig: String? = nil
 ) throws {
-    let paths = [
+    var paths = [
         "agentic/qwen3/macOS_MLX_GPU.json",
         "image-gen/flux2klein/macOS_MLX_GPU.json",
         "llm/phi4mini/macOS_MLX_GPU.json",
         "llm/qwen3/macOS_MLX_GPU.json"
     ]
+    if let additionalConfig { paths.append(additionalConfig) }
     for path in paths {
         let data = Data("""
         {"SystemConfig":{"Comment":"Fixture"},"Scenarios":[
-        {"Name":"qwen3","Models":[{"ModelName":"Qwen3"}],"ExecutionProviders":[{"Name":"MLX"}]}]}
+        {"Name":"qwen3","Models":[{"ModelName":"Qwen3"}],"ExecutionProviders":[{"Name":"\(path.contains("llamacpp") ? "llama.cpp" : "MLX")"}]}]}
         """.utf8)
         for prefix in ["", "catalog/"] {
             let url = root.appendingPathComponent(prefix + path)
@@ -137,6 +153,79 @@ func baseRunExecutesAllConfigsWithBasePromptsAndIsOneHistoryEntry() async throws
         let invocation = try String(contentsOf: output.appendingPathComponent("invocation.txt"), encoding: .utf8)
         #expect(invocation == "\(root.appendingPathComponent(config.id).path)\nbase\n")
     }
+}
+
+@Test @MainActor
+func individualReleaseConfigRunsAloneAndPersistsNamedHistory() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfConfig-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    let configID = "llm/qwen3/macOS_llamacpp-Metal_GPU.json"
+    try fakeRuntime(at: root, additionalConfig: configID)
+    let storage = directory.appendingPathComponent("storage")
+    let model = AppModel(root: root, storage: storage)
+    let config = try #require(model.configs.first { $0.id == configID })
+    try #require(model.canRun(config))
+    #expect(model.runConfigs.count == 4)
+    #expect(!model.runConfigs.contains { $0.id == configID })
+    model.start(.benchmark, config: config)
+    #expect(!model.canRun(config))
+    try await waitForCompletion(model)
+    #expect(model.error == nil)
+    #expect(model.status == "Completed")
+    let record = try #require(model.records.first)
+    #expect(model.records.count == 1)
+    #expect(record.configID == configID)
+    #expect(record.title == "Qwen 3 8B · Language · llama.cpp")
+    #expect(record.directory.lastPathComponent.hasPrefix("llm - qwen3 - macOS_llamacpp-Metal_GPU - "))
+    let invocation = try String(contentsOf: record.directory.appendingPathComponent("config-1/invocation.txt"), encoding: .utf8)
+    #expect(invocation == "\(root.appendingPathComponent(configID).path)\nbase\n")
+    #expect(!FileManager.default.fileExists(atPath: record.directory.appendingPathComponent("config-2").path))
+    let restored = AppModel(root: root, storage: storage)
+    #expect(restored.records.first?.title == record.title)
+    #expect(restored.records.first?.configID == configID)
+    #expect(restored.runConfigs.count == 4)
+}
+
+@Test @MainActor
+func individualRunsRejectCatalogOnlyUnknownAndUnsupportedConfigs() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfConfigGuard-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root)
+    let configID = "llm/catalog-only/macOS_MLX_GPU.json"
+    let source = root.appendingPathComponent("llm/qwen3/macOS_MLX_GPU.json")
+    let catalogFile = root.appendingPathComponent("catalog/\(configID)")
+    try FileManager.default.createDirectory(at: catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: source, to: catalogFile)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    let catalogOnly = try #require(model.configs.first { $0.id == configID })
+    #expect(!model.canRun(catalogOnly))
+    model.start(.benchmark, config: catalogOnly)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    let unknown = try BenchmarkConfig(
+        id: "llm/unknown/macOS_MLX_GPU.json", data: Data(contentsOf: source), isPackaged: true
+    )
+    #expect(!model.canRun(unknown))
+    model.error = nil
+    model.start(.benchmark, config: unknown)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    let included = try #require(model.runConfigs.first)
+    model.probes[included.id] = .unsupported
+    #expect(!model.canRun(included))
+    model.error = nil
+    model.start(.benchmark, config: included)
+    #expect(model.error != nil)
+    #expect(model.records.isEmpty)
+    #expect(!model.isRunning)
 }
 
 @Test @MainActor
@@ -281,6 +370,148 @@ func damagedHistoryDoesNotHideOtherRuns() throws {
     #expect(model.records.map(\.started) == model.records.map(\.started).sorted(by: >))
     #expect(model.error?.contains(first.lastPathComponent) == true)
     #expect(try String(contentsOf: damaged, encoding: .utf8) == "incomplete JSON")
+}
+
+@Test @MainActor
+func deletingRunRemovesFilesAndPersistedHistoryButPreservesOtherData() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfDelete-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    for name in ["selected", "other"] {
+        let directory = storage.appendingPathComponent("Runs/\(name)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let record = RunRecord(
+            id: name, configID: "fixture", title: name, mode: "benchmark",
+            started: Date(), status: "Completed",
+            directory: name == "selected" ? storage.appendingPathComponent("Cache") : directory
+        )
+        try JSONEncoder().encode(record).write(to: directory.appendingPathComponent("run.json"))
+        try Data("results".utf8).write(to: directory.appendingPathComponent("results.json"))
+    }
+    for name in ["Cache", "Runtime"] {
+        try FileManager.default.createDirectory(at: storage.appendingPathComponent(name), withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: storage.appendingPathComponent("\(name)/sentinel"))
+    }
+    let model = AppModel(root: storage.appendingPathComponent("Runtime"), storage: storage)
+    let selected = try #require(model.records.first { $0.id == "selected" })
+    #expect(selected.directory.path == storage.appendingPathComponent("Runs/selected").path)
+    model.activeRecordID = selected.id
+    #expect(model.canDelete(selected))
+    model.deleteRun(selected)
+    #expect(model.error == nil)
+    #expect(model.records.map(\.id) == ["other"])
+    #expect(model.activeRecordID == nil)
+    #expect(!FileManager.default.fileExists(atPath: selected.directory.path))
+    #expect(FileManager.default.fileExists(atPath: storage.appendingPathComponent("Runs/other/results.json").path))
+    for name in ["Cache", "Runtime"] {
+        #expect(try String(contentsOf: storage.appendingPathComponent("\(name)/sentinel"), encoding: .utf8) == "keep")
+    }
+    let restored = AppModel(root: storage.appendingPathComponent("Runtime"), storage: storage)
+    #expect(restored.records.map(\.id) == ["other"])
+}
+
+@Test @MainActor
+func anotherModelCannotRecoverOrDeleteAnActiveRun() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfLiveHistory-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    let storage = directory.appendingPathComponent("storage")
+    try fakeRuntime(at: root, slow: true)
+    let owner = AppModel(root: root, storage: storage)
+    try #require(owner.canRun)
+    owner.start(.benchmark)
+    let record = try #require(owner.records.first)
+    let observer = AppModel(root: root, storage: storage)
+    #expect(observer.records.first?.status == "Running")
+    #expect(!observer.canDelete(record))
+    // Even stale in-memory status cannot bypass the owner's directory lock.
+    observer.records[0].status = "Completed"
+    observer.deleteRun(record)
+    #expect(observer.error != nil)
+    #expect(observer.records.count == 1)
+    #expect(FileManager.default.fileExists(atPath: record.directory.path))
+    let saved = try JSONDecoder().decode(
+        RunRecord.self, from: Data(contentsOf: record.directory.appendingPathComponent("run.json"))
+    )
+    #expect(saved.status == "Running")
+    owner.stop()
+    try await waitForCompletion(owner)
+    let finished = AppModel(root: root, storage: storage)
+    let finishedRecord = try #require(finished.records.first)
+    #expect(finishedRecord.status == "Cancelled")
+    #expect(finished.canDelete(finishedRecord))
+}
+
+@Test @MainActor
+func historyRecoversAStaleRunningRecordWhenNoOwnerHoldsItsLock() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfStaleHistory-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    let directory = storage.appendingPathComponent("Runs/stale")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let record = RunRecord(
+        id: "stale", configID: "fixture", title: "Stale", mode: "benchmark",
+        started: Date(), status: "Running", directory: directory
+    )
+    try JSONEncoder().encode(record).write(to: directory.appendingPathComponent("run.json"))
+    let model = AppModel(root: storage.appendingPathComponent("no-runtime"), storage: storage)
+    let restored = try #require(model.records.first)
+    #expect(restored.status == "Interrupted")
+    #expect(model.canDelete(restored))
+    model.deleteRun(restored)
+    #expect(model.error == nil)
+    #expect(model.records.isEmpty)
+}
+
+@Test(arguments: ["active", "outside", "missing", "changed", "symlink"])
+@MainActor
+func invalidRunDeletionPreservesTheRowAndReportsAnError(_ reason: String) throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfDeleteGuard-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    let runs = storage.appendingPathComponent("Runs")
+    let outside = storage.appendingPathComponent("outside")
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+    try Data("keep".utf8).write(to: outside.appendingPathComponent("sentinel"))
+    try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
+    let directory = reason == "outside" ? outside : runs.appendingPathComponent("selected")
+    if reason == "symlink" {
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside)
+    } else if reason != "missing" && reason != "outside" {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let record = RunRecord(
+        id: "selected", configID: "fixture", title: "Selected", mode: "benchmark",
+        started: Date(), status: reason == "active" ? "Running" : "Completed", directory: directory
+    )
+    let model = AppModel(root: storage.appendingPathComponent("no-runtime"), storage: storage)
+    model.records = [record]
+    if reason == "active" {
+        model.isRunning = true
+        model.activeRecordID = record.id
+        #expect(!model.canDelete(record))
+    }
+    if reason == "changed" {
+        let changed = RunRecord(
+            id: "another-run", configID: record.configID, title: record.title, mode: record.mode,
+            started: record.started, status: record.status, directory: directory
+        )
+        try JSONEncoder().encode(changed).write(to: directory.appendingPathComponent("run.json"))
+    }
+    model.deleteRun(record)
+    #expect(model.records.count == 1)
+    #expect(model.error != nil)
+    #expect(try String(contentsOf: outside.appendingPathComponent("sentinel"), encoding: .utf8) == "keep")
+    if reason != "missing" { #expect(FileManager.default.fileExists(atPath: directory.path)) }
 }
 
 @Test @MainActor

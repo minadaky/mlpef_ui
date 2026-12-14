@@ -25,7 +25,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-/usr/libexec/PlistBuddy -c "Add :MLPerfRuntimeDirectory string $ROOT/.runtime/mlperf-2.5/macos" "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP"
 printf 'Built %s\n' "$APP"
 if [[ "${1:-}" == "--open" ]]; then

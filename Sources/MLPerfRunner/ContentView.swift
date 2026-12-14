@@ -10,12 +10,16 @@ struct ContentView: View {
     @Bindable var model: AppModel
     @State private var advanced = false
     @State private var historyExpanded = false
+    @State private var selectedResults: RunRecord?
+    @State private var confirmDelete = false
+    @State private var recordToDelete: RunRecord?
     @State private var onlyMatching = true
     @State private var search = ""
     @State private var category = "All"
     @State private var workload = "All"
-    @State private var confirmRun = false
     @State private var confirmProbe = false
+    @State private var confirmConfig = false
+    @State private var configToRun: BenchmarkConfig?
     @State private var activityExpanded = false
 
     private var filtered: [BenchmarkConfig] {
@@ -36,8 +40,8 @@ struct ContentView: View {
                     hardwareCard
                     if let error = model.setupError { setupCard(error) }
                     baseBenchmark
-                    advancedConfigs
                     history
+                    advancedConfigs
                 }
                 .padding(32)
                 .frame(maxWidth: 1000, alignment: .leading)
@@ -50,18 +54,29 @@ struct ContentView: View {
         .tint(accent)
         .frame(minWidth: 800, minHeight: 700)
         .preferredColorScheme(.light)
+        .sheet(item: $selectedResults) { record in
+            ResultsView(record: record, reveal: model.reveal)
+                .tint(accent).foregroundStyle(ink).background(canvas)
+        }
         .alert("MLPerf Runner", isPresented: Binding(
             get: { model.error != nil },
             set: { if !$0 { model.error = nil } }
         )) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
-        .confirmationDialog("Run the base benchmark?", isPresented: $confirmRun, titleVisibility: .visible) {
-            Button("Download as needed and run") {
-                model.start(.benchmark)
+        .confirmationDialog("Delete this run and its files?", isPresented: $confirmDelete, presenting: recordToDelete) { record in
+            Button("Delete run", role: .destructive) {
+                model.deleteRun(record)
             }
-        } message: {
-            Text("Runs \(model.runConfigs.count) standard MLX configs with base prompts, one after another. Only their required models and dependencies are downloaded; this can still be many gigabytes. Review the upstream licenses before continuing. Agentic workloads can execute generated Python through the client's tools.")
+        } message: { record in
+            Text("Permanently deletes \(record.title) from \(record.started.formatted()), including its result files and logs. Cached models and the installed runtime are not removed.")
+        }
+        .confirmationDialog("Run this configuration?", isPresented: $confirmConfig, presenting: configToRun) { config in
+            Button("Download as needed and run config") {
+                model.start(.benchmark, config: config)
+            }
+        } message: { config in
+            Text("\(config.modelTitle) · \(config.workload) · \(config.providerTitle)\n\(config.id)\n\nRuns only this original release config with base prompts, using the shared cache. Downloads can be many gigabytes and the model may not fit in memory. Review the upstream licenses first. Agentic workloads can execute generated Python through the client's tools.")
         }
         .confirmationDialog("Check device support for the base suite?", isPresented: $confirmProbe, titleVisibility: .visible) {
             Button("Download dependencies and check") {
@@ -73,28 +88,14 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 11) {
-                Image(nsImage: Branding.icon).resizable().frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("MLPerf Runner").font(.system(size: 16, weight: .semibold))
-                    Text("CLIENT 2.5 · MAC PROTOTYPE")
-                        .font(.system(size: 9, weight: .medium)).tracking(1.4).foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle().fill(model.setupError == nil ? accent : .orange).frame(width: 6, height: 6)
-                    Text(model.setupError == nil ? "Client installed" : "Setup required")
-                        .font(.system(size: 11))
-                }
-                .padding(.horizontal, 12).padding(.vertical, 7).background(.white, in: Capsule())
+        HStack(spacing: 11) {
+            Image(nsImage: Branding.icon).resizable().frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("MLPerf Runner").font(.system(size: 16, weight: .semibold))
+                Text("CLIENT 2.5 · MAC PROTOTYPE")
+                    .font(.system(size: 9, weight: .medium)).tracking(1.4).foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Your Mac. One benchmark.")
-                    .font(.system(size: 32, weight: .semibold, design: .rounded)).tracking(-0.9)
-                Text("The base MLPerf suite, ready for your hardware.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
-            }
+            Spacer()
         }
         .padding(.top, 8)
     }
@@ -152,11 +153,24 @@ struct ContentView: View {
                 }
             }
             Divider()
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.down.circle")
-                Text("\(model.runConfigs.count) configs run sequentially · Downloads only what's needed · Reuses cached files")
+            HStack(spacing: 14) {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.down.circle")
+                    Text("\(model.runConfigs.count) configs run sequentially · Downloads as needed · Reuses cache")
+                }
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer(minLength: 10)
+                Button {
+                    model.start(.benchmark)
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "play.fill").font(.system(size: 10))
+                        Text("Run base benchmark").font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent).disabled(!model.canRun)
             }
-            .font(.system(size: 10)).foregroundStyle(.secondary)
         }
         .padding(22).card()
     }
@@ -164,8 +178,14 @@ struct ContentView: View {
     private var advancedConfigs: some View {
         DisclosureGroup(isExpanded: $advanced) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Browse the full 2.5 catalog without changing the base run. Extended, experimental, and alternative-backend configs are not included. Hardware matching is not a model memory-fit guarantee.")
+                Text("Run an individual hardware-matching config included in the release, or browse the full 2.5 catalog. Individual runs use base prompts and do not change the base suite. Hardware matching is not a model memory-fit guarantee.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                HStack {
+                    Text("Optional provider device check. Does not guarantee model memory fit.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Check device") { confirmProbe = true }.disabled(!model.canCheck)
+                }
                 HStack {
                     TextField("Search model, provider or config", text: $search)
                         .textFieldStyle(.roundedBorder)
@@ -197,8 +217,10 @@ struct ContentView: View {
                 .frame(height: 285)
                 .background(.white, in: RoundedRectangle(cornerRadius: 8))
                 Divider()
-                DisclosureGroup("Activity & command", isExpanded: $activityExpanded) {
+                DisclosureGroup(isExpanded: $activityExpanded) {
                     console.padding(.top, 12)
+                } label: {
+                    Text("Activity & command").clickableDisclosureHeader(isExpanded: $activityExpanded)
                 }
                 .font(.system(size: 12))
             }
@@ -211,6 +233,7 @@ struct ContentView: View {
                 Text("\(model.configs.count) configs · Activity").font(.caption).foregroundStyle(.secondary)
             }
             .font(.system(size: 12))
+            .clickableDisclosureHeader(isExpanded: $advanced)
         }
         .padding(17)
         .background(ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -233,6 +256,13 @@ struct ContentView: View {
                 Text(!match ? "Unavailable" : unsupported ? "Unsupported" : included ? "In base run" : "Not in base run")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(included && !unsupported ? accent : .secondary)
+                if config.isPackaged {
+                    Button("Run config") {
+                        configToRun = config
+                        confirmConfig = true
+                    }
+                    .controlSize(.small).disabled(!model.canRun(config))
+                }
                 Button("Show config") {
                     model.reveal(model.root.appendingPathComponent(config.isPackaged ? config.id : "catalog/\(config.id)"))
                 }
@@ -247,15 +277,35 @@ struct ContentView: View {
 
     private func setupCard(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Install the independent runtime", systemImage: "arrow.down.circle").font(.headline)
+            Label("Install MLPerf Client", systemImage: "arrow.down.circle").font(.headline)
             Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("python3 scripts/setup-runtime.py --platform macos")
-                .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-            HStack {
-                Text("Run from the repository, then reload. Setup does not download model weights.")
+            Text("Downloads the official pinned GitHub release and config catalog, verifies them, and installs them for all builds. No model weights are downloaded.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.isInstalling {
+                ProgressView(value: model.installationFraction)
+                Text(model.installationMessage).font(.caption)
+            } else if !model.installationMessage.isEmpty {
+                Text(model.installationMessage).font(.caption)
+            }
+            if let error = model.installationError {
+                Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            if !model.usesSharedRuntime {
+                Text("A custom runtime path is configured. Install it separately or remove the override to use the shared installer.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                if model.isInstalling {
+                    Button("Cancel download") { model.cancelInstallation() }
+                } else {
+                    Button(model.installationError == nil ? "Download MLPerf Client" : "Retry download") {
+                        model.installRuntime()
+                    }
+                    .buttonStyle(.borderedProminent).disabled(!model.canInstall)
+                }
                 Spacer()
-                Button("Reload") { model.reloadCatalog() }
+                Button("Show runtime folder") { model.reveal(model.root.deletingLastPathComponent()) }
+                Button("Reload") { model.reloadCatalog() }.disabled(model.isInstalling)
             }
         }
         .padding(18).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -272,8 +322,6 @@ struct ContentView: View {
                 if let detail = model.progressDetail {
                     Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Text(model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
                 if model.isRunning, let fraction = model.progressFraction {
                     ProgressView(value: fraction).frame(maxWidth: 420)
                         .accessibilityLabel("File progress")
@@ -284,26 +332,15 @@ struct ContentView: View {
                 }
             }
             Spacer(minLength: 10)
+            Text(model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing).lineLimit(2)
             if model.isRunning {
                 Button(model.isStopping ? "Stopping..." : "Stop") { model.stop() }
                     .disabled(model.isStopping)
-            } else {
-                Button("View licenses") { model.reveal(model.root.appendingPathComponent("EULA")) }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
-                Button("Check device") { confirmProbe = true }.disabled(!model.canCheck)
-                Button {
-                    confirmRun = true
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "play.fill").font(.system(size: 10))
-                        Text("Run base benchmark").font(.system(size: 12, weight: .semibold))
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent).disabled(!model.canRun)
             }
         }
-        .padding(.horizontal, 30).padding(.vertical, 18)
+        .padding(.horizontal, 30).padding(.vertical, 12)
         .background(.white)
         .overlay(alignment: .top) { Divider() }
     }
@@ -353,7 +390,23 @@ struct ContentView: View {
                         }
                         Spacer()
                         Text(record.status).font(.system(size: 11))
-                        Button("Show files") { model.reveal(record.directory) }
+                        Button {
+                            if record.mode == "benchmark", record.status == "Completed" {
+                                selectedResults = record
+                            } else {
+                                model.reveal(record.directory)
+                            }
+                        } label: {
+                            Text(record.mode == "benchmark" && record.status == "Completed" ? "View results" : "Show files")
+                                .frame(width: 80)
+                        }
+                        .font(.system(size: 11)).controlSize(.small)
+                        Button("Delete", role: .destructive) {
+                            recordToDelete = record
+                            confirmDelete = true
+                        }
+                        .font(.system(size: 11)).controlSize(.small)
+                        .disabled(!model.canDelete(record))
                     }
                     .padding(16).card()
                 }
@@ -367,9 +420,18 @@ struct ContentView: View {
                 Text("\(model.records.count) runs").font(.caption).foregroundStyle(.secondary)
             }
             .font(.system(size: 12))
+            .clickableDisclosureHeader(isExpanded: $historyExpanded)
         }
         .padding(17)
         .background(ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+extension View {
+    func clickableDisclosureHeader(isExpanded: Binding<Bool>) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { isExpanded.wrappedValue.toggle() }
     }
 }
 

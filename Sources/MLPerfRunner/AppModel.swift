@@ -1,7 +1,47 @@
 import AppKit
 import BenchmarkCore
+import Darwin
 import Foundation
 import Observation
+
+private enum RunHistoryError: LocalizedError {
+    case activeRun
+    case unsafeDirectory
+    case changedMetadata
+
+    var errorDescription: String? {
+        switch self {
+        case .activeRun: return "This run is still active in another window or app."
+        case .unsafeDirectory: return "Refusing to delete a folder outside this app's run history or a symbolic link."
+        case .changedMetadata: return "Run metadata changed or the run is still active. Reload the app before deleting it."
+        }
+    }
+}
+
+private final class RunDirectoryLock {
+    private var descriptor: Int32
+
+    init(directory: URL) throws {
+        let descriptor = open(directory.appendingPathComponent(".run.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(descriptor)
+            if code == EWOULDBLOCK { throw RunHistoryError.activeRun }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        self.descriptor = descriptor
+    }
+
+    func release() {
+        guard descriptor >= 0 else { return }
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+        descriptor = -1
+    }
+
+    deinit { release() }
+}
 
 struct RunRecord: Identifiable, Codable {
     let id: String
@@ -11,15 +51,15 @@ struct RunRecord: Identifiable, Codable {
     let started: Date
     var status: String
     var exitCode: Int32?
-    let directory: URL
+    var directory: URL
 
-    static func createDirectory(in storage: URL, mode: RunMode, started: Date) throws -> URL {
+    static func createDirectory(in storage: URL, mode: RunMode, started: Date, label: String? = nil) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss.SSS"
-        let label = mode == .enumerate ? "Platform Base Device Check" : "Platform Base"
+        let label = label ?? (mode == .enumerate ? "Platform Base Device Check" : "Platform Base")
         let name = "\(label) - \(formatter.string(from: started))"
         let runs = storage.appendingPathComponent("Runs")
         try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
@@ -41,6 +81,13 @@ final class AppModel {
     let hardware = Hardware.detect()
     let root: URL
     let storage: URL
+    let runtimeManifest: RuntimeManifest?
+    private let runtimeManifestError: String?
+    var isInstalling = false
+    var installationMessage = ""
+    var installationFraction: Double?
+    var installationError: String?
+    @ObservationIgnored private var installationTask: Task<Void, Never>?
     var configs: [BenchmarkConfig] = []
     var setupError: String?
     var error: String?
@@ -63,11 +110,23 @@ final class AppModel {
     private var activeModelTitle = ""
 
     init(root: URL? = nil, storage: URL? = nil) {
-        let configured = ProcessInfo.processInfo.environment["MLPERF_RUNTIME_DIR"]
-            ?? Bundle.main.object(forInfoDictionaryKey: "MLPerfRuntimeDirectory") as? String
-        self.root = root ?? URL(fileURLWithPath: configured ?? FileManager.default.currentDirectoryPath + "/.runtime/mlperf-2.5/macos")
         self.storage = storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MLPerf Runner")
+        do {
+            guard let url = Bundle.module.url(forResource: "runtime", withExtension: "json") else {
+                throw RuntimeInstallError.message("The bundled runtime manifest is missing.")
+            }
+            let manifest = try JSONDecoder().decode(RuntimeManifest.self, from: Data(contentsOf: url))
+            try manifest.validate()
+            runtimeManifest = manifest
+            runtimeManifestError = nil
+        } catch {
+            runtimeManifest = nil
+            runtimeManifestError = error.localizedDescription
+        }
+        let configured = ProcessInfo.processInfo.environment["MLPERF_RUNTIME_DIR"]
+        self.root = root ?? configured.map { URL(fileURLWithPath: $0) }
+            ?? RuntimeInstaller.sharedDirectory(storage: self.storage, version: runtimeManifest?.version ?? "2.5")
         reloadCatalog()
         loadHistory()
     }
@@ -76,14 +135,70 @@ final class AppModel {
     var modelsIncluded: [String] { Array(Set(runConfigs.map(\.modelTitle))).sorted() }
     var matchingCount: Int { configs.filter { $0.hardwareMismatch(hardware) == nil }.count }
     var canCheck: Bool {
-        !isRunning && setupError == nil && !runConfigs.isEmpty
+        !isRunning && !isInstalling && setupError == nil && !runConfigs.isEmpty
     }
     var canRun: Bool {
         canCheck && runConfigs.allSatisfy { probes[$0.id] != .unsupported }
     }
+    func canRun(_ config: BenchmarkConfig) -> Bool {
+        !isRunning && !isInstalling && setupError == nil
+            && configs.contains { $0.id == config.id && $0.isPackaged && $0.hardwareMismatch(hardware) == nil }
+            && probes[config.id] != .unsupported
+    }
+    var usesSharedRuntime: Bool {
+        root.standardizedFileURL == RuntimeInstaller.sharedDirectory(
+            storage: storage, version: runtimeManifest?.version ?? "2.5"
+        ).standardizedFileURL
+    }
+    var canInstall: Bool {
+        !isInstalling && !isRunning && runtimeManifest != nil && usesSharedRuntime
+            && hardware.architecture == "arm64"
+    }
+
+    func installRuntime() {
+        guard canInstall, let runtimeManifest else { return }
+        isInstalling = true
+        installationError = nil
+        installationMessage = "Preparing download..."
+        installationFraction = nil
+        installationTask = Task {
+            do {
+                try await RuntimeInstaller(manifest: runtimeManifest).install(at: root) { update in
+                    await MainActor.run {
+                        self.installationMessage = update.message
+                        self.installationFraction = update.fraction
+                    }
+                }
+                isInstalling = false
+                reloadCatalog()
+                status = setupError == nil ? "MLPerf Client installed. Ready when you are." : "Runtime validation failed"
+            } catch is CancellationError {
+                isInstalling = false
+                installationMessage = "Installation cancelled. No incomplete runtime was installed."
+                installationFraction = nil
+            } catch {
+                isInstalling = false
+                installationError = error.localizedDescription
+                installationMessage = "Installation failed."
+                installationFraction = nil
+            }
+            installationTask = nil
+            onStopped?()
+        }
+    }
+
+    func cancelInstallation() {
+        installationMessage = "Cancelling installation..."
+        installationTask?.cancel()
+    }
 
     func reloadCatalog() {
-        guard !isRunning else { return }
+        guard !isRunning && !isInstalling else { return }
+        if let runtimeManifestError {
+            configs = []
+            setupError = runtimeManifestError
+            return
+        }
         do {
             configs = try Catalog(root: root).configs
             setupError = nil
@@ -104,22 +219,43 @@ final class AppModel {
         }
     }
 
-    func start(_ mode: RunMode) {
-        guard mode == .enumerate ? canCheck : canRun else { return }
-        let queue = runConfigs
+    func start(_ mode: RunMode, config selectedConfig: BenchmarkConfig? = nil) {
+        let queue: [BenchmarkConfig]
+        let title: String
+        let directoryLabel: String?
+        if let selectedConfig {
+            guard mode == .benchmark, canRun(selectedConfig),
+                  let config = configs.first(where: { $0.id == selectedConfig.id }) else {
+                error = "This config cannot run. Choose a hardware-matching config included in the installed release, with no other run or installation in progress."
+                return
+            }
+            queue = [config]
+            title = "\(config.modelTitle) · \(config.workload) · \(config.providerTitle)"
+            directoryLabel = (config.id as NSString).deletingPathExtension.replacingOccurrences(of: "/", with: " - ")
+        } else {
+            guard mode == .enumerate ? canCheck : canRun else { return }
+            queue = runConfigs
+            title = "Base benchmark"
+            directoryLabel = nil
+        }
         let id = UUID().uuidString
         let started = Date()
         let directory: URL
+        let runLock: RunDirectoryLock
         let dataDirectory = storage.appendingPathComponent("Cache")
         let log: FileHandle
         do {
-            directory = try RunRecord.createDirectory(in: storage, mode: mode, started: started)
+            directory = try RunRecord.createDirectory(
+                in: storage, mode: mode, started: started,
+                label: directoryLabel
+            )
+            runLock = try RunDirectoryLock(directory: directory)
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
             let logURL = directory.appendingPathComponent("console.log")
             try Data().write(to: logURL)
             log = try FileHandle(forWritingTo: logURL)
             let record = RunRecord(
-                id: id, configID: queue.map(\.id).joined(separator: "\n"), title: "Base benchmark", mode: mode.rawValue,
+                id: id, configID: queue.map(\.id).joined(separator: "\n"), title: title, mode: mode.rawValue,
                 started: started, status: "Running", directory: directory
             )
             try save(record)
@@ -141,6 +277,7 @@ final class AppModel {
         progressFraction = nil
         progressWarning = nil
         Task {
+            defer { runLock.release() }
             var result = mode == .enumerate ? "Devices verified" : "Completed"
             var suiteExit: Int32? = 0
             for (index, config) in queue.enumerated() {
@@ -309,6 +446,39 @@ final class AppModel {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func canDelete(_ record: RunRecord) -> Bool {
+        guard let current = records.first(where: { $0.id == record.id }) else { return false }
+        return current.status != "Running" && !(isRunning && activeRecordID == current.id)
+    }
+
+    func deleteRun(_ record: RunRecord) {
+        guard canDelete(record), let current = records.first(where: { $0.id == record.id }) else {
+            error = "Cannot delete an active or unavailable run."
+            return
+        }
+        do {
+            let runs = storage.appendingPathComponent("Runs").resolvingSymlinksInPath().standardizedFileURL
+            let directory = current.directory.resolvingSymlinksInPath().standardizedFileURL
+            guard directory.deletingLastPathComponent().path == runs.path,
+                  try current.directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw RunHistoryError.unsafeDirectory
+            }
+            let runLock = try RunDirectoryLock(directory: directory)
+            defer { runLock.release() }
+            let saved = try JSONDecoder().decode(
+                RunRecord.self, from: Data(contentsOf: directory.appendingPathComponent("run.json"))
+            )
+            guard saved.id == current.id, saved.status != "Running" else {
+                throw RunHistoryError.changedMetadata
+            }
+            try FileManager.default.removeItem(at: directory)
+            records.removeAll { $0.id == current.id }
+            if activeRecordID == current.id { activeRecordID = nil }
+        } catch {
+            self.error = "Could not delete run: \(error.localizedDescription)"
+        }
+    }
+
     private func save(_ record: RunRecord) throws {
         try JSONEncoder().encode(record).write(to: record.directory.appendingPathComponent("run.json"), options: .atomic)
     }
@@ -343,9 +513,16 @@ final class AppModel {
                     let metadata = folder.appendingPathComponent("run.json")
                     guard FileManager.default.fileExists(atPath: metadata.path) else { continue }
                     var record = try JSONDecoder().decode(RunRecord.self, from: Data(contentsOf: metadata))
+                    record.directory = directory.appendingPathComponent(folder.lastPathComponent, isDirectory: false)
                     if record.status == "Running" {
-                        record.status = "Interrupted"
-                        try save(record)
+                        do {
+                            let runLock = try RunDirectoryLock(directory: record.directory)
+                            defer { runLock.release() }
+                            record.status = "Interrupted"
+                            try save(record)
+                        } catch RunHistoryError.activeRun {
+                            // Another window still owns this run.
+                        }
                     }
                     records.append(record)
                 } catch {

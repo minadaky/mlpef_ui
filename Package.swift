@@ -11,7 +11,7 @@ let package = Package(
             name: "MLPerfRunner", dependencies: ["BenchmarkCore"],
             resources: [
                 .copy("Resources/AppIcon.icns"), .copy("Resources/NOTICE.txt"),
-                .copy("Resources/MLPerf-Client-LICENSE.txt")
+                .copy("Resources/MLPerf-Client-LICENSE.txt"), .copy("Resources/runtime.json")
             ]
         ),
         .testTarget(name: "BenchmarkCoreTests", dependencies: ["BenchmarkCore"]),

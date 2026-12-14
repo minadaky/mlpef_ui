@@ -15,16 +15,14 @@ import tempfile
 import urllib.request
 import zipfile
 
-VERSION = "2.5"
+MANIFEST_PATH = Path(__file__).resolve().parents[1] / "Sources/MLPerfRunner/Resources/runtime.json"
+MANIFEST = json.loads(MANIFEST_PATH.read_text())
+VERSION = MANIFEST["version"]
 # Immutable source snapshot of the public v2.5 config catalog. Mac configs used
 # for execution always come from the binary's own release archive instead.
-CATALOG_REVISION = "d728dde01c4d15307513e74244191eb4d2d302b0"
-PREFIX = "data/configs/vendors_default/"
-ASSETS = {
-    "macos": ("macos", "ffbf07019845ba0a57d03860803c770ad69096bb8ecd137a95c2ea69b63a1171"),
-    "windows-x64": ("windows-x64", "18ca1305adcc2b9659e6cb74a48a94ba7be5e1af8326c551e518d994818ca7d0"),
-    "windows-arm64": ("windows-arm64", "a2b9aee82013caba862c4f51c3840f18eafe616dcbb20eee373925a7979f889a"),
-}
+CATALOG_REVISION = MANIFEST["catalogRevision"]
+PREFIX = MANIFEST["catalogPrefix"]
+ASSETS = MANIFEST["assets"]
 
 
 def fetch(url):
@@ -34,11 +32,25 @@ def fetch(url):
 
 
 def install(target, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        import fcntl
+        with (destination.parent / f".{target}-install.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("Another installation is in progress. Wait, then retry.") from error
+            _install(target, destination)
+    else:
+        _install(target, destination)
+
+
+def _install(target, destination):
     if destination.exists():
         raise RuntimeError(f"{destination} already exists. Move it aside before reinstalling.")
-    suffix, digest = ASSETS[target]
-    asset = f"mlperf-client-2.5.0-6437f18-{suffix}.zip"
-    url = f"https://github.com/mlcommons/mlperf_client/releases/download/v{VERSION}/{asset}"
+    url = ASSETS[target]["url"]
+    digest = ASSETS[target]["sha256"]
+    asset = url.rsplit("/", 1)[-1]
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mlperf-setup-", dir=destination.parent) as temp:
         stage = Path(temp)
@@ -125,7 +137,12 @@ def main():
     parser.add_argument("--destination", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    destination = args.destination or root / ".runtime" / "mlperf-2.5" / args.platform
+    default_destination = (
+        Path.home() / "Library/Application Support/MLPerf Runner/Runtime" / VERSION / "macos"
+        if args.platform == "macos"
+        else root / ".runtime" / f"mlperf-{VERSION}" / args.platform
+    )
+    destination = args.destination or default_destination
     try:
         install(args.platform, destination.resolve())
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
