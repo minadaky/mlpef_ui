@@ -105,6 +105,14 @@ same manifest and shared destination; Python 3 is needed only for that script.
   a reliable selected-run prompt total, so validation-reference counts are never
   presented as a prompt total. File progress is not a byte-based estimate for the
   entire download. Full command output remains under **Advanced**.
+- **Benchmark metrics:** the footer chevron opens or collapses a panel that
+  opens automatically when a benchmark starts, but not during a device check.
+  It samples system-wide CPU busy, estimated available RAM (free plus inactive
+  memory), and power source about once a second and shows elapsed benchmark
+  time, including setup and downloads. GPU and Apple Neural Engine (ANE)
+  utilization are grayed out when there is no supported counter. No elevated
+  privileges, private counters, or per-run telemetry files are used. Values
+  stop updating at the end of the run and are marked as no longer live.
 
 The CLI downloads only the assets required by the config currently being run:
 model files, tokenizers, selected prompts, verification data, and execution-provider
@@ -159,6 +167,9 @@ These install separate, ignored runtime directories and do not implement a
 Windows frontend. The intended Windows UX has two top-level paths: WindowsML
 (platform) and device-matched IHV optimized, backed by runtime device enumeration.
 No Windows compatibility is claimed by this Mac prototype.
+The Windows metrics panel should show **NPU activity** in place of **ANE
+activity**, with the same grayed-out state when the OS or driver does not
+provide a supported utilization counter.
 
 ## Development
 

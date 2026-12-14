@@ -47,7 +47,10 @@ struct ContentView: View {
                 .frame(maxWidth: 1000, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            bottomBar
+            VStack(spacing: 0) {
+                if model.metricsExpanded { metricsPanel }
+                bottomBar
+            }
         }
         .background(canvas)
         .foregroundStyle(ink)
@@ -335,6 +338,12 @@ struct ContentView: View {
             Text(model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing).lineLimit(2)
+            Button {
+                model.metricsExpanded.toggle()
+            } label: {
+                Label("Metrics", systemImage: model.metricsExpanded ? "chevron.down" : "chevron.up")
+            }
+            .accessibilityLabel(model.metricsExpanded ? "Hide benchmark metrics" : "Show benchmark metrics")
             if model.isRunning {
                 Button(model.isStopping ? "Stopping..." : "Stop") { model.stop() }
                     .disabled(model.isStopping)
@@ -343,6 +352,66 @@ struct ContentView: View {
         .padding(.horizontal, 30).padding(.vertical, 12)
         .background(.white)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private var metricsPanel: some View {
+        let metrics = model.metrics
+        let host = metrics?.host
+        let waiting = model.metricsAreLive && (metrics?.elapsed ?? .zero) < .seconds(1)
+        let noSample = metrics == nil ? "Not sampled" : "Unavailable"
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("Benchmark metrics").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text(model.metricsAreLive ? "Live · System-wide" : metrics == nil ? "Starts with the benchmark" : "Last run · Not live")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                metric(
+                    "CPU busy", value: host?.cpuBusyPercent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(0))) },
+                    missing: waiting ? "Sampling..." : noSample
+                )
+                metric("RAM available", value: host?.memory.map(memoryLabel), missing: waiting ? "Sampling..." : noSample)
+                    .help("Estimated available physical memory, including inactive pages.")
+                metric("GPU activity", value: nil)
+                    .help("macOS does not provide a supported system-wide GPU utilization counter for this app.")
+                metric("ANE activity", value: nil)
+                    .help("Apple Neural Engine utilization is not available through a supported system-wide counter.")
+                metric("Power source", value: host?.power.map(powerLabel), missing: waiting ? "Sampling..." : noSample)
+                metric("Elapsed", value: metrics?.elapsed.formatted(.time(pattern: .hourMinuteSecond)), missing: noSample)
+            }
+        }
+        .padding(.horizontal, 30)
+        .padding(.vertical, 12)
+        .background(.white)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func metric(_ title: String, value: String?, missing: String = "Unavailable") -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10, weight: .medium))
+            Text(value ?? missing).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+        }
+        .foregroundStyle(value == nil ? Color.secondary : ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func memoryLabel(_ memory: HostMetrics.Memory) -> String {
+        let bytesPerGiB = 1_073_741_824.0
+        let available = (Double(memory.availableBytes) / bytesPerGiB).formatted(.number.precision(.fractionLength(1)))
+        let total = (Double(memory.totalBytes) / bytesPerGiB).formatted(.number.precision(.fractionLength(0...1)))
+        return "\(available) / \(total) GiB"
+    }
+
+    private func powerLabel(_ power: HostMetrics.Power) -> String {
+        switch power {
+        case .ac: "Plugged in"
+        case .battery: "On battery"
+        case .ups: "On UPS"
+        }
     }
 
     private var console: some View {

@@ -141,6 +141,7 @@ func baseRunExecutesAllConfigsWithBasePromptsAndIsOneHistoryEntry() async throws
     model.start(.benchmark)
     try await waitForCompletion(model)
     #expect(model.status == "Completed")
+    #expect(!model.metricsAreLive)
     #expect(model.error == nil)
     #expect(model.records.count == 1)
     let record = try #require(model.records.first)
@@ -277,6 +278,7 @@ func failedConfigStopsTheQueueWithoutReportingSuiteSuccess() async throws {
     model.start(.benchmark)
     try await waitForCompletion(model)
     #expect(model.status == "Failed (exit 7)")
+    #expect(!model.metricsAreLive)
     #expect(model.error != nil)
     let record = try #require(model.records.first)
     #expect(record.exitCode == 7)
@@ -307,6 +309,66 @@ func cancellingSuiteDoesNotStartLaterConfigs() async throws {
     #expect(model.status == "Cancelled")
     let record = try #require(model.records.first)
     #expect(!FileManager.default.fileExists(atPath: record.directory.appendingPathComponent("config-2").path))
+}
+
+@Test @MainActor
+func metricsOpenForBenchmarksOnlyAndFreezeAfterCancellation() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfMetrics-\(UUID().uuidString)")
+    defer {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record(error) }
+    }
+    let root = directory.appendingPathComponent("runtime")
+    try fakeRuntime(at: root, slow: true)
+    let model = AppModel(root: root, storage: directory.appendingPathComponent("storage"))
+    try #require(model.canRun)
+    #expect(!model.metricsExpanded)
+    model.start(.enumerate)
+    #expect(!model.metricsExpanded)
+    #expect(!model.metricsAreLive)
+    #expect(model.metrics == nil)
+    model.stop()
+    try await waitForCompletion(model)
+
+    model.start(.benchmark)
+    #expect(model.metricsExpanded)
+    #expect(model.metricsAreLive)
+    model.metricsExpanded = false
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.metrics?.host?.cpuBusyPercent == nil && .now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!model.metricsExpanded)
+    let host = model.metrics?.host
+    model.stop()
+    try await waitForCompletion(model)
+    let cpu = try #require(host?.cpuBusyPercent)
+    let memory = try #require(host?.memory)
+    #expect((0...100).contains(cpu))
+    #expect((1...memory.totalBytes).contains(memory.availableBytes))
+    #expect(!model.metricsAreLive)
+    let stoppedElapsed = try #require(model.metrics?.elapsed)
+    #expect(stoppedElapsed >= .seconds(1))
+    try await Task.sleep(for: .milliseconds(1100))
+    #expect(model.metrics?.elapsed == stoppedElapsed)
+
+    let config = try #require(model.runConfigs.first)
+    model.start(.benchmark, config: config)
+    #expect(model.metricsExpanded)
+    #expect(model.metricsAreLive)
+    #expect(model.metrics?.host == nil)
+    model.stop()
+    try await waitForCompletion(model)
+}
+
+@Test
+func cpuBusyUsesCounterDeltasAndHandlesWrap() {
+    let prior = CPUTicks(user: UInt32.max - 1, system: 10, idle: 20, nice: 0)
+    let next = CPUTicks(user: 1, system: 12, idle: 35, nice: 0)
+    #expect(next.busyPercent(since: prior) == 25)
+    #expect(next.busyPercent(since: next) == nil)
+    let idle = CPUTicks(user: 1, system: 12, idle: 45, nice: 0)
+    #expect(idle.busyPercent(since: next) == 0)
 }
 
 @Test @MainActor
