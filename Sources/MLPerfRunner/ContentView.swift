@@ -11,11 +11,12 @@ struct ContentView: View {
     @State private var advanced = false
     @State private var historyExpanded = false
     @State private var selectedResults: RunRecord?
+    @State private var confirmDelete = false
+    @State private var recordToDelete: RunRecord?
     @State private var onlyMatching = true
     @State private var search = ""
     @State private var category = "All"
     @State private var workload = "All"
-    @State private var confirmRun = false
     @State private var confirmProbe = false
     @State private var confirmConfig = false
     @State private var configToRun: BenchmarkConfig?
@@ -63,12 +64,12 @@ struct ContentView: View {
         )) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
-        .confirmationDialog("Run the base benchmark?", isPresented: $confirmRun, titleVisibility: .visible) {
-            Button("Download as needed and run") {
-                model.start(.benchmark)
+        .confirmationDialog("Delete this run and its files?", isPresented: $confirmDelete, presenting: recordToDelete) { record in
+            Button("Delete run", role: .destructive) {
+                model.deleteRun(record)
             }
-        } message: {
-            Text("Runs \(model.runConfigs.count) standard MLX configs with base prompts, one after another. Only their required models and dependencies are downloaded; this can still be many gigabytes. Review the upstream licenses before continuing. Agentic workloads can execute generated Python through the client's tools.")
+        } message: { record in
+            Text("Permanently deletes \(record.title) from \(record.started.formatted()), including its result files and logs. Cached models and the installed runtime are not removed.")
         }
         .confirmationDialog("Run this configuration?", isPresented: $confirmConfig, presenting: configToRun) { config in
             Button("Download as needed and run config") {
@@ -87,28 +88,14 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 11) {
-                Image(nsImage: Branding.icon).resizable().frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("MLPerf Runner").font(.system(size: 16, weight: .semibold))
-                    Text("CLIENT 2.5 · MAC PROTOTYPE")
-                        .font(.system(size: 9, weight: .medium)).tracking(1.4).foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle().fill(model.setupError == nil ? accent : .orange).frame(width: 6, height: 6)
-                    Text(model.setupError == nil ? "Client installed" : "Setup required")
-                        .font(.system(size: 11))
-                }
-                .padding(.horizontal, 12).padding(.vertical, 7).background(.white, in: Capsule())
+        HStack(spacing: 11) {
+            Image(nsImage: Branding.icon).resizable().frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("MLPerf Runner").font(.system(size: 16, weight: .semibold))
+                Text("CLIENT 2.5 · MAC PROTOTYPE")
+                    .font(.system(size: 9, weight: .medium)).tracking(1.4).foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Your Mac. One benchmark.")
-                    .font(.system(size: 32, weight: .semibold, design: .rounded)).tracking(-0.9)
-                Text("The base MLPerf suite, ready for your hardware.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
-            }
+            Spacer()
         }
         .padding(.top, 8)
     }
@@ -174,7 +161,7 @@ struct ContentView: View {
                 .font(.system(size: 10)).foregroundStyle(.secondary)
                 Spacer(minLength: 10)
                 Button {
-                    confirmRun = true
+                    model.start(.benchmark)
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "play.fill").font(.system(size: 10))
@@ -403,10 +390,23 @@ struct ContentView: View {
                         }
                         Spacer()
                         Text(record.status).font(.system(size: 11))
-                        if record.mode == "benchmark", record.status == "Completed" {
-                            Button("View results") { selectedResults = record }
+                        Button {
+                            if record.mode == "benchmark", record.status == "Completed" {
+                                selectedResults = record
+                            } else {
+                                model.reveal(record.directory)
+                            }
+                        } label: {
+                            Text(record.mode == "benchmark" && record.status == "Completed" ? "View results" : "Show files")
+                                .frame(width: 80)
                         }
-                        Button("Show files") { model.reveal(record.directory) }
+                        .font(.system(size: 11)).controlSize(.small)
+                        Button("Delete", role: .destructive) {
+                            recordToDelete = record
+                            confirmDelete = true
+                        }
+                        .font(.system(size: 11)).controlSize(.small)
+                        .disabled(!model.canDelete(record))
                     }
                     .padding(16).card()
                 }

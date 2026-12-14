@@ -11,20 +11,20 @@ struct ResultsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Benchmark results").font(.system(size: 24, weight: .semibold, design: .rounded))
-                    Text("\(record.title) · \(record.started.formatted())").font(.callout).foregroundStyle(.secondary)
+                    Text("\(record.title) · \(record.started.formatted())").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Show files") { reveal(record.directory) }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            .padding(24)
+            .padding(.horizontal, 20).padding(.vertical, 16)
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Original MLPerf metrics. Completion does not imply verified results; no combined score is calculated.")
-                        .font(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Original MLPerf metrics · No combined score")
+                        .font(.caption).foregroundStyle(.secondary)
                     if let entries {
                         if entries.isEmpty {
                             Text("No configurations were recorded for this run. Use Show files to inspect its output.")
@@ -37,7 +37,7 @@ struct ResultsView: View {
                             .frame(maxWidth: .infinity).padding(40)
                     }
                 }
-                .padding(24)
+                .padding(16)
             }
         }
         .frame(width: 820, height: 660)
@@ -52,24 +52,19 @@ struct ResultsView: View {
     }
 
     private func resultCard(_ entry: ConfigResults) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             if let result = entry.results {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(result.model).font(.headline).textSelection(.enabled)
                         Text("\(result.workload) · \(result.provider ?? "Provider not reported")")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 5) {
-                        Label(result.success ? "Benchmark succeeded" : "Benchmark failed",
-                              systemImage: result.success ? "checkmark.circle" : "exclamationmark.triangle")
-                            .foregroundStyle(result.success ? Color.accentColor : .orange)
-                        Text(result.verified.map { $0 ? "Results verified" : "Results not verified" }
-                             ?? "Verification not reported")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.caption)
+                    Label(result.success ? "Benchmark succeeded" : "Benchmark failed",
+                          systemImage: result.success ? "checkmark.circle" : "exclamationmark.triangle")
+                        .foregroundStyle(result.success ? Color.accentColor : .orange)
+                        .font(.caption)
                 }
                 if let error = result.errorMessage, !error.isEmpty {
                     Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
@@ -77,16 +72,16 @@ struct ResultsView: View {
                 if !result.summary.isEmpty {
                     metricRows(result.summary)
                 } else if result.workload == "Agentic", !result.categories.isEmpty {
-                    Text("Metrics are reported per agent category below; no overall result was reported.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text("Per-category metrics below; no overall result reported.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("No summary metrics were reported. Inspect details or the original result file.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text("No summary metrics reported. Inspect details or the result file.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 DisclosureGroup(isExpanded: detailsBinding(for: entry.id)) {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
                         ForEach(result.categories) { category in
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 5) {
                                 Text(category.name).font(.subheadline.bold())
                                 if category.metrics.isEmpty {
                                     Text("No metrics reported.").foregroundStyle(.secondary)
@@ -98,6 +93,7 @@ struct ResultsView: View {
                         if !result.imageDetails.isEmpty { metricRows(result.imageDetails) }
                         Divider()
                         metadata("Scenario", result.scenario)
+                        if result.verified == true { metadata("Results", "Verified") }
                         metadata("Duration", result.duration ?? "Not reported")
                         metadata("Iterations / warmup", "\(result.iterations.map(String.init) ?? "Not reported") / \(result.warmup.map(String.init) ?? "Not reported")")
                         metadata("Recorded CPU", result.cpu ?? "Not reported")
@@ -107,7 +103,7 @@ struct ResultsView: View {
                         metadata("Client build", result.build ?? "Not reported")
                         metadata("Config", entry.configID)
                     }
-                    .padding(.top, 12)
+                    .padding(.top, 8)
                 } label: {
                     Text("Details & categories")
                         .clickableDisclosureHeader(isExpanded: detailsBinding(for: entry.id))
@@ -123,7 +119,7 @@ struct ResultsView: View {
                 finderLink(entry.file.deletingLastPathComponent(), title: entry.file.deletingLastPathComponent().lastPathComponent + "/")
             }
         }
-        .padding(20)
+        .padding(14)
         .background(.white, in: RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.07), lineWidth: 1))
     }
@@ -146,7 +142,7 @@ struct ResultsView: View {
     }
 
     private func metricRows(_ metrics: [ResultMetric]) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 5) {
             ForEach(metrics) { metric in
                 GridRow {
                     Text(metric.name).foregroundStyle(.secondary)

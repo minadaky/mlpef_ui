@@ -37,6 +37,9 @@ same manifest and shared destination; Python 3 is needed only for that script.
 
 ## Interface
 
+- **Compact header:** the logo, app name, and client version sit above the detected
+  hardware card, without a marketing headline or client-installed badge. Runtime
+  installation controls appear only when setup is needed.
 - **One page, one Mac run:** no sidebar, execution-path picker, model picker, or
   extended-run option. **Run base benchmark** queues every standard Mac MLX
   config with `--prompts base`, using the official configs without modification.
@@ -80,13 +83,21 @@ same manifest and shared destination; Python 3 is needed only for that script.
   the client's private process group if its subprocesses keep running. A damaged
   history entry is reported without hiding other readable runs.
 - **Completed results:** **View results** in Run history opens a sheet with each
-  model/workload's original MLPerf metrics and units. Expand **Details & categories**
+  model/workload's original MLPerf metrics and units. Completed benchmark rows
+  show only **View results**; other rows retain **Show files**. Expand **Details & categories**
   for per-category language/agentic metrics, image timings, and recorded run
-  context. Benchmark success and results verification are shown separately; no
-  combined score is invented. Missing or unreadable `config-N/results.json` files
+  context. Compact cards show benchmark success; positive result verification
+  appears only in details, without an unverified label. No combined score is
+  invented. Missing or unreadable `config-N/results.json` files
   are reported per config without hiding the other results. Click a result file
   path to reveal its original JSON in Finder; its full path is shown on hover.
   Viewing results makes no downloads or changes to the files.
+- **History actions:** **Show files** and **View results** have matching widths and
+  fonts. **Delete** asks for confirmation, then permanently removes that run's
+  directory and history row. Active runs cannot be deleted; cached models and the
+  installed runtime are untouched. Per-run locks also protect active runs from
+  recovery or deletion by another window/app. A deletion failure leaves the row visible and
+  reports an error.
 - **Curated footer:** always-visible download/file counts, unpacking,
   verification, model preparation, inference calls, and agentic tool execution.
   The UI reads per-config executor logs because inference events are not emitted
@@ -101,8 +112,9 @@ dependencies. Browsing the catalog downloads no model weights. Normal download
 behavior reuses cached files; adding models to a suite naturally adds their required
 downloads. A config-provided archive can contain multiple files.
 
-Before a benchmark starts, a confirmation explains the potentially multi-GB
-downloads and resource use. Review the upstream licenses with **View licenses**
+**Run base benchmark** starts immediately, without a confirmation dialog.
+Individual config runs still ask for confirmation. Benchmarks can require multi-GB
+downloads and substantial resources. Review the upstream licenses with **View licenses**
 in **Help → About MLPerf Runner** (also available from the standard app menu).
 The license button is not part of the main benchmark interface.
 The interface does not accept licenses on your behalf. Agentic configurations
@@ -128,7 +140,10 @@ New run folders use a purpose label followed by local date/time in
 within each group. Device checks use `Platform Base Device Check`. A numeric
 suffix prevents overwriting if timestamps collide. Existing UUID-named runs
 remain unchanged and continue to appear in history.
-Individual config benchmarks use `Config Benchmark` as their folder purpose.
+Individual config benchmarks use the full config name without `.json`, flattening
+its path separators to ` - ` so workload, model, and provider remain distinguishable:
+`llm - qwen3 - macOS_llamacpp-Metal_GPU - 2026-12-14_15-41-36.007`.
+Existing run directories are not renamed.
 
 ## Windows scope
 
@@ -171,7 +186,7 @@ claim of submission-compliant results.
 
 The application icon is the unmodified
 [upstream MLPerf macOS icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.icns),
-used for the app bundle, Dock, and header. Its source attribution and upstream
+used for the app bundle, Dock, compact header, and About window. Its source attribution and upstream
 Apache 2.0 license are in `Sources/MLPerfRunner/Resources/`.
 The Dock rendering adds transparent padding around the full-bleed artwork to
 match native Mac icon sizing; the source asset is unchanged.

@@ -1,7 +1,47 @@
 import AppKit
 import BenchmarkCore
+import Darwin
 import Foundation
 import Observation
+
+private enum RunHistoryError: LocalizedError {
+    case activeRun
+    case unsafeDirectory
+    case changedMetadata
+
+    var errorDescription: String? {
+        switch self {
+        case .activeRun: return "This run is still active in another window or app."
+        case .unsafeDirectory: return "Refusing to delete a folder outside this app's run history or a symbolic link."
+        case .changedMetadata: return "Run metadata changed or the run is still active. Reload the app before deleting it."
+        }
+    }
+}
+
+private final class RunDirectoryLock {
+    private var descriptor: Int32
+
+    init(directory: URL) throws {
+        let descriptor = open(directory.appendingPathComponent(".run.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(descriptor)
+            if code == EWOULDBLOCK { throw RunHistoryError.activeRun }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        self.descriptor = descriptor
+    }
+
+    func release() {
+        guard descriptor >= 0 else { return }
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+        descriptor = -1
+    }
+
+    deinit { release() }
+}
 
 struct RunRecord: Identifiable, Codable {
     let id: String
@@ -11,7 +51,7 @@ struct RunRecord: Identifiable, Codable {
     let started: Date
     var status: String
     var exitCode: Int32?
-    let directory: URL
+    var directory: URL
 
     static func createDirectory(in storage: URL, mode: RunMode, started: Date, label: String? = nil) throws -> URL {
         let formatter = DateFormatter()
@@ -182,6 +222,7 @@ final class AppModel {
     func start(_ mode: RunMode, config selectedConfig: BenchmarkConfig? = nil) {
         let queue: [BenchmarkConfig]
         let title: String
+        let directoryLabel: String?
         if let selectedConfig {
             guard mode == .benchmark, canRun(selectedConfig),
                   let config = configs.first(where: { $0.id == selectedConfig.id }) else {
@@ -190,21 +231,25 @@ final class AppModel {
             }
             queue = [config]
             title = "\(config.modelTitle) · \(config.workload) · \(config.providerTitle)"
+            directoryLabel = (config.id as NSString).deletingPathExtension.replacingOccurrences(of: "/", with: " - ")
         } else {
             guard mode == .enumerate ? canCheck : canRun else { return }
             queue = runConfigs
             title = "Base benchmark"
+            directoryLabel = nil
         }
         let id = UUID().uuidString
         let started = Date()
         let directory: URL
+        let runLock: RunDirectoryLock
         let dataDirectory = storage.appendingPathComponent("Cache")
         let log: FileHandle
         do {
             directory = try RunRecord.createDirectory(
                 in: storage, mode: mode, started: started,
-                label: selectedConfig == nil ? nil : "Config Benchmark"
+                label: directoryLabel
             )
+            runLock = try RunDirectoryLock(directory: directory)
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
             let logURL = directory.appendingPathComponent("console.log")
             try Data().write(to: logURL)
@@ -232,6 +277,7 @@ final class AppModel {
         progressFraction = nil
         progressWarning = nil
         Task {
+            defer { runLock.release() }
             var result = mode == .enumerate ? "Devices verified" : "Completed"
             var suiteExit: Int32? = 0
             for (index, config) in queue.enumerated() {
@@ -400,6 +446,39 @@ final class AppModel {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func canDelete(_ record: RunRecord) -> Bool {
+        guard let current = records.first(where: { $0.id == record.id }) else { return false }
+        return current.status != "Running" && !(isRunning && activeRecordID == current.id)
+    }
+
+    func deleteRun(_ record: RunRecord) {
+        guard canDelete(record), let current = records.first(where: { $0.id == record.id }) else {
+            error = "Cannot delete an active or unavailable run."
+            return
+        }
+        do {
+            let runs = storage.appendingPathComponent("Runs").resolvingSymlinksInPath().standardizedFileURL
+            let directory = current.directory.resolvingSymlinksInPath().standardizedFileURL
+            guard directory.deletingLastPathComponent().path == runs.path,
+                  try current.directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw RunHistoryError.unsafeDirectory
+            }
+            let runLock = try RunDirectoryLock(directory: directory)
+            defer { runLock.release() }
+            let saved = try JSONDecoder().decode(
+                RunRecord.self, from: Data(contentsOf: directory.appendingPathComponent("run.json"))
+            )
+            guard saved.id == current.id, saved.status != "Running" else {
+                throw RunHistoryError.changedMetadata
+            }
+            try FileManager.default.removeItem(at: directory)
+            records.removeAll { $0.id == current.id }
+            if activeRecordID == current.id { activeRecordID = nil }
+        } catch {
+            self.error = "Could not delete run: \(error.localizedDescription)"
+        }
+    }
+
     private func save(_ record: RunRecord) throws {
         try JSONEncoder().encode(record).write(to: record.directory.appendingPathComponent("run.json"), options: .atomic)
     }
@@ -434,9 +513,16 @@ final class AppModel {
                     let metadata = folder.appendingPathComponent("run.json")
                     guard FileManager.default.fileExists(atPath: metadata.path) else { continue }
                     var record = try JSONDecoder().decode(RunRecord.self, from: Data(contentsOf: metadata))
+                    record.directory = directory.appendingPathComponent(folder.lastPathComponent, isDirectory: false)
                     if record.status == "Running" {
-                        record.status = "Interrupted"
-                        try save(record)
+                        do {
+                            let runLock = try RunDirectoryLock(directory: record.directory)
+                            defer { runLock.release() }
+                            record.status = "Interrupted"
+                            try save(record)
+                        } catch RunHistoryError.activeRun {
+                            // Another window still owns this run.
+                        }
                     }
                     records.append(record)
                 } catch {
