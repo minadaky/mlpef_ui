@@ -98,6 +98,11 @@ final class AppModel {
     var progressFraction: Double?
     var progressContext: String?
     var progressWarning: String?
+    var metricsExpanded = false {
+        didSet { updateUtilizationSampling() }
+    }
+    private(set) var utilization: HostMetrics?
+    private(set) var runStartedAt: ContinuousClock.Instant?
     var console = ""
     var commandText = ""
     var records: [RunRecord] = []
@@ -108,6 +113,7 @@ final class AppModel {
     private var outputBuffer = Data()
     private var progressParser: CLIProgressParser?
     private var activeModelTitle = ""
+    @ObservationIgnored private var metricsTask: Task<Void, Never>?
 
     init(root: URL? = nil, storage: URL? = nil) {
         self.storage = storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -240,6 +246,7 @@ final class AppModel {
         }
         let id = UUID().uuidString
         let started = Date()
+        let startedAt = ContinuousClock.now
         let directory: URL
         let runLock: RunDirectoryLock
         let dataDirectory = storage.appendingPathComponent("Cache")
@@ -276,6 +283,8 @@ final class AppModel {
         progressDetail = nil
         progressFraction = nil
         progressWarning = nil
+        runStartedAt = startedAt
+        if mode == .benchmark { metricsExpanded = true }
         Task {
             defer { runLock.release() }
             var result = mode == .enumerate ? "Devices verified" : "Completed"
@@ -387,12 +396,36 @@ final class AppModel {
                 suiteExit = nil
             }
             finish(id: id, status: result, exitCode: suiteExit)
+            runStartedAt = nil
             isRunning = false
             isStopping = false
             session = nil
             let callback = onStopped
             onStopped = nil
             callback?()
+        }
+    }
+
+    private func updateUtilizationSampling() {
+        guard metricsExpanded else {
+            metricsTask?.cancel()
+            metricsTask = nil
+            utilization = nil
+            return
+        }
+        guard metricsTask == nil else { return }
+        let sampler = HostMetricsSampler()
+        metricsTask = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    let host = try await sampler.sample()
+                    guard !Task.isCancelled, self != nil else { return }
+                    self?.utilization = host
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                // The panel was collapsed.
+            }
         }
     }
 

@@ -106,6 +106,10 @@ enum Branding {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model, model.isRunning || model.isInstalling else { return .terminateNow }
         model.onStopped = { sender.reply(toApplicationShouldTerminate: true) }

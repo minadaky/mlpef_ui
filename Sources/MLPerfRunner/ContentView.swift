@@ -4,10 +4,12 @@ import SwiftUI
 
 private let ink = Color(red: 0.13, green: 0.19, blue: 0.17)
 private let accent = Color(red: 0.19, green: 0.39, blue: 0.31)
+private let meterTrack = accent.opacity(0.19)
 private let canvas = Color(red: 0.97, green: 0.97, blue: 0.95)
 
 struct ContentView: View {
     @Bindable var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var advanced = false
     @State private var historyExpanded = false
     @State private var selectedResults: RunRecord?
@@ -21,6 +23,7 @@ struct ContentView: View {
     @State private var confirmConfig = false
     @State private var configToRun: BenchmarkConfig?
     @State private var activityExpanded = false
+    @State private var footerHeight: CGFloat = 0
 
     private var filtered: [BenchmarkConfig] {
         model.configs.filter { config in
@@ -33,21 +36,29 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    header
-                    hardwareCard
-                    if let error = model.setupError { setupCard(error) }
-                    baseBenchmark
-                    history
-                    advancedConfigs
-                }
-                .padding(32)
-                .frame(maxWidth: 1000, alignment: .leading)
-                .frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header
+                hardwareCard
+                if let error = model.setupError { setupCard(error) }
+                baseBenchmark
+                history
+                advancedConfigs
             }
-            bottomBar
+            .padding(32)
+            .frame(maxWidth: 1000, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaPadding(.bottom, footerHeight)
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if model.metricsExpanded { metricsPanel }
+                bottomBar
+            }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                footerHeight = $0
+            }
         }
         .background(canvas)
         .foregroundStyle(ink)
@@ -312,37 +323,209 @@ struct ContentView: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    if model.isRunning { ProgressView().controlSize(.mini) }
-                    else { Circle().fill(accent).frame(width: 6, height: 6) }
-                    Text(model.status).font(.system(size: 12, weight: .medium)).lineLimit(2)
+        let context = model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs"
+        return VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(accent).frame(width: 6, height: 6)
+                        Text(model.status).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            .help(model.status)
+                        if model.progressWarning != nil {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                .font(.system(size: 10))
+                                .accessibilityLabel("Some progress details are unavailable; see Advanced.")
+                                .help("Some progress details are unavailable; see Advanced.")
+                        }
+                    }
+                    if let detail = model.progressDetail {
+                        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                            .help(detail)
+                    }
                 }
-                if let detail = model.progressDetail {
-                    Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(context).multilineTextAlignment(.trailing).lineLimit(2)
+                        .help(context)
+                    if let start = model.runStartedAt {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let elapsed = start.duration(to: .now).formatted(.time(pattern: .hourMinuteSecond))
+                            Label(elapsed, systemImage: "clock")
+                                .monospacedDigit()
+                                .accessibilityLabel("Elapsed time")
+                                .accessibilityValue(elapsed)
+                        }
+                    }
                 }
-                if model.isRunning, let fraction = model.progressFraction {
-                    ProgressView(value: fraction).frame(maxWidth: 420)
-                        .accessibilityLabel("File progress")
-                }
-                if model.progressWarning != nil {
-                    Text("Some progress details are unavailable; see Advanced.")
-                        .font(.system(size: 10)).foregroundStyle(.orange)
-                }
-            }
-            Spacer(minLength: 10)
-            Text(model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing).lineLimit(2)
-            if model.isRunning {
-                Button(model.isStopping ? "Stopping..." : "Stop") { model.stop() }
+                .frame(width: 132, alignment: .trailing)
+                Button {
+                    model.metricsExpanded.toggle()
+                } label: {
+                    Label("System utilization", systemImage: model.metricsExpanded ? "chevron.down" : "chevron.up")
+                }
+                .accessibilityLabel(model.metricsExpanded ? "Hide system utilization" : "Show system utilization")
+                if model.isRunning {
+                    Button { model.stop() } label: {
+                        Text(model.isStopping ? "Stopping..." : "Stop").frame(minWidth: 58)
+                    }
                     .disabled(model.isStopping)
+                }
             }
+            .padding(.horizontal, 30)
+            .frame(height: 44)
+            edgeProgress
         }
-        .padding(.horizontal, 30).padding(.vertical, 12)
         .background(.white)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private var edgeProgress: some View {
+        let fraction = model.progressFraction
+        return GeometryReader { geometry in
+            if model.isRunning {
+                let width = geometry.size.width
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(meterTrack)
+                    if let fraction {
+                        Rectangle().fill(accent).frame(width: width * fraction)
+                    } else {
+                        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduceMotion)) { timeline in
+                            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5) / 5
+                            let opacity = reduceMotion ? 1 : 0.86 - 0.14 * cos(2 * .pi * phase)
+                            LinearGradient(
+                                colors: [.clear, accent.opacity(opacity), accent.opacity(opacity), .clear],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: 5)
+        .clipped()
+        .accessibilityRepresentation {
+            if model.isRunning {
+                ProgressView(value: fraction)
+                    .accessibilityLabel(fraction == nil ? "Run in progress" : "File progress")
+            }
+        }
+    }
+
+    private var metricsPanel: some View {
+        let host = model.utilization
+        let noSample = host == nil ? "Sampling..." : "Unavailable"
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("System utilization").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text(host == nil ? "Sampling..." : "Live · System-wide")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                utilizationMeter("CPU", fraction: host?.cpuBusyPercent.map { $0 / 100 }, detail: "Busy", missing: noSample)
+                    .help("System-wide CPU time spent busy across all cores.")
+                utilizationMeter(
+                    "RAM used", fraction: host?.memory?.usedFraction,
+                    detail: host?.memory.map(availableMemoryLabel) ?? noSample, missing: noSample
+                )
+                .help("Estimated RAM used is total minus available physical memory. Available includes inactive pages.")
+                utilizationMeter("GPU", fraction: host?.gpuBusyPercent.map { $0 / 100 }, detail: "Active", missing: noSample)
+                    .help("System-wide activity of the busiest GPU that reports utilization.")
+                utilizationMeter("ANE", fraction: nil, detail: "Neural engine")
+                    .help("Apple Neural Engine utilization is not available through a supported system-wide counter.")
+                let battery = host?.power?.battery
+                utilizationMeter(
+                    battery == nil ? "Power" : "Battery",
+                    fraction: battery?.chargeFraction,
+                    detail: "Charge", missing: noSample, icon: battery == nil ? "bolt" : nil,
+                    powerSource: host?.power?.source
+                )
+                .help("Current power source and battery charge, when available.")
+            }
+        }
+        .padding(.horizontal, 30)
+        .padding(.vertical, 10)
+        .background(.white)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func utilizationMeter(
+        _ title: String, fraction: Double?, detail: String, missing: String = "Unavailable",
+        icon: String? = nil, powerSource: HostMetrics.Power.Source? = nil
+    ) -> some View {
+        let percentage = fraction?.formatted(.percent.precision(.fractionLength(0)))
+        let reading = percentage.map { "\($0), \(detail)" } ?? missing
+        return HStack(spacing: 8) {
+            ZStack {
+                Circle().strokeBorder(
+                    fraction == nil ? accent.opacity(0.12) : meterTrack,
+                    style: StrokeStyle(lineWidth: 4, dash: fraction == nil ? [2, 3] : [])
+                )
+                if let fraction, fraction > 0 {
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(2)
+                }
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(percentage ?? "—")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(fraction == nil ? Color.secondary : ink)
+                }
+            }
+            .frame(width: 46, height: 46)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(fraction == nil && powerSource == nil ? Color.secondary : ink)
+                if let powerSource {
+                    powerBadge(powerSource)
+                } else {
+                    Text(fraction == nil ? missing : detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 70)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(powerSource.map { icon == nil ? "\(powerLabel($0)), \(reading)" : powerLabel($0) } ?? reading)
+    }
+
+    private func availableMemoryLabel(_ memory: HostMetrics.Memory) -> String {
+        let bytesPerGiB = 1_073_741_824.0
+        let available = (Double(memory.availableBytes) / bytesPerGiB).formatted(.number.precision(.fractionLength(1)))
+        return "\(available) GiB available"
+    }
+
+    private func powerLabel(_ power: HostMetrics.Power.Source) -> String {
+        switch power {
+        case .ac: "AC power"
+        case .battery: "On battery"
+        case .ups: "On UPS"
+        }
+    }
+
+    private func powerBadge(_ source: HostMetrics.Power.Source) -> some View {
+        HStack(spacing: 3) {
+            if source == .ac { Image(systemName: "bolt.fill") }
+            Text(powerLabel(source)).lineLimit(1).minimumScaleFactor(0.9)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(source == .ac ? Color.white : ink)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(source == .ac ? accent : accent.opacity(0.1), in: Capsule())
     }
 
     private var console: some View {

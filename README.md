@@ -98,13 +98,28 @@ same manifest and shared destination; Python 3 is needed only for that script.
   installed runtime are untouched. Per-run locks also protect active runs from
   recovery or deletion by another window/app. A deletion failure leaves the row visible and
   reports an error.
-- **Curated footer:** always-visible download/file counts, unpacking,
+- **Curated footer:** overlays the full bottom edge of the window. The page
+  scrolls far enough to reveal its last controls above the footer, even when
+  System utilization is expanded. Shows download/file counts, unpacking,
   verification, model preparation, inference calls, and agentic tool execution.
   The UI reads per-config executor logs because inference events are not emitted
   to stdout. Counts include warmup/repeat inference calls; the CLI does not expose
   a reliable selected-run prompt total, so validation-reference counts are never
   presented as a prompt total. File progress is not a byte-based estimate for the
-  entire download. Full command output remains under **Advanced**.
+  entire download. Progress spans the window's bottom edge and pulses gently
+  while a run is active without a known file fraction. Full command
+  output remains under **Advanced**.
+- **System utilization:** the footer chevron can open the panel even while idle.
+  Starting a benchmark opens it automatically; device checks do not. It samples
+  system-wide CPU busy, estimated available RAM (free plus inactive memory),
+  GPU activity, and power source about once a second only while the panel is
+  open, even during a benchmark. Dials show CPU busy, RAM used (total minus
+  estimated available RAM), and GPU activity; GPU activity is the highest
+  device utilization reported by a GPU driver. Missing counters, including ANE,
+  show a muted dial rather than 0%. No elevated privileges, polling subprocesses,
+  or per-run telemetry files are used. On Macs with a battery, the power dial
+  shows its charge even on AC. Elapsed time appears in the footer during a run
+  and keeps updating with the utilization panel collapsed.
 
 The CLI downloads only the assets required by the config currently being run:
 model files, tokenizers, selected prompts, verification data, and execution-provider
@@ -116,6 +131,8 @@ downloads. A config-provided archive can contain multiple files.
 Individual config runs still ask for confirmation. Benchmarks can require multi-GB
 downloads and substantial resources. Review the upstream licenses with **View licenses**
 in **Help → About MLPerf Runner** (also available from the standard app menu).
+Closing the last window quits the app, stopping any active run or installation
+before it exits.
 The license button is not part of the main benchmark interface.
 The interface does not accept licenses on your behalf. Agentic configurations
 can execute generated Python via upstream tools; use only in a suitable environment.
@@ -159,6 +176,9 @@ These install separate, ignored runtime directories and do not implement a
 Windows frontend. The intended Windows UX has two top-level paths: WindowsML
 (platform) and device-matched IHV optimized, backed by runtime device enumeration.
 No Windows compatibility is claimed by this Mac prototype.
+The Windows metrics panel should show **NPU activity** in place of **ANE
+activity**, with the same grayed-out state when the OS or driver does not
+provide a supported utilization counter.
 
 ## Development
 
