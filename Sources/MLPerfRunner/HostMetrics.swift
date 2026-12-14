@@ -1,25 +1,53 @@
 import Darwin
 import Foundation
+import IOKit
 import IOKit.ps
 
 struct HostMetrics: Sendable {
     let cpuBusyPercent: Double?
     let memory: Memory?
+    let gpuBusyPercent: Double?
     let power: Power?
 
     struct Memory: Sendable {
         let availableBytes: UInt64
         let totalBytes: UInt64
+
+        var usedFraction: Double? {
+            guard totalBytes > 0, availableBytes <= totalBytes else { return nil }
+            return Double(totalBytes - availableBytes) / Double(totalBytes)
+        }
     }
 
-    enum Power: Sendable {
-        case ac, battery, ups
-    }
-}
+    struct Power: Sendable {
+        let source: Source?
+        let battery: Battery?
 
-struct RunMetrics {
-    var elapsed: Duration
-    let host: HostMetrics?
+        enum Source: Sendable {
+            case ac, battery, ups
+        }
+
+        struct Battery: Sendable {
+            let chargeFraction: Double?
+
+            init?(description: [String: Any]) {
+                guard description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                      description[kIOPSIsPresentKey] as? Bool == true else { return nil }
+                if let current = Self.capacity(description[kIOPSCurrentCapacityKey]),
+                   let maximum = Self.capacity(description[kIOPSMaxCapacityKey]),
+                   maximum > 0, (0...maximum).contains(current) {
+                    chargeFraction = Double(current) / Double(maximum)
+                } else {
+                    chargeFraction = nil
+                }
+            }
+
+            private static func capacity(_ value: Any?) -> Int? {
+                guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() else { return nil }
+                return number as? Int
+            }
+        }
+    }
 }
 
 struct CPUTicks {
@@ -41,14 +69,15 @@ actor HostMetricsSampler {
     private var previousCPU: CPUTicks?
     private var pageSize: vm_size_t = 0
 
-    func sample() -> HostMetrics {
+    func sample() throws(CancellationError) -> HostMetrics {
+        guard !Task.isCancelled else { throw CancellationError() }
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
 
         let currentCPU = cpuTicks(host: host)
         let busy = previousCPU.flatMap { previous in currentCPU?.busyPercent(since: previous) }
         previousCPU = currentCPU
-        return HostMetrics(cpuBusyPercent: busy, memory: memory(host: host), power: powerSource())
+        return HostMetrics(cpuBusyPercent: busy, memory: memory(host: host), gpuBusyPercent: gpuUtilization(), power: powerStatus())
     }
 
     private func cpuTicks(host: host_t) -> CPUTicks? {
@@ -83,14 +112,45 @@ actor HostMetricsSampler {
         return HostMetrics.Memory(availableBytes: min(pages * UInt64(pageSize), totalMemory), totalBytes: totalMemory)
     }
 
-    private func powerSource() -> HostMetrics.Power? {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return nil }
-        switch source as String {
-        case kIOPMACPowerKey: return .ac
-        case kIOPMBatteryPowerKey: return .battery
-        case kIOPMUPSPowerKey: return .ups
-        default: return nil
+    private func gpuUtilization() -> Double? {
+        guard let matching = IOServiceMatching("IOAccelerator") else { return nil }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+
+        var busiest: Double?
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            guard let stats = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any],
+                let percent = Self.gpuUtilization(in: stats) else { continue }
+            busiest = max(percent, busiest ?? percent)
         }
+        return busiest
+    }
+
+    static func gpuUtilization(in statistics: [String: Any]) -> Double? {
+        // Driver-reported device utilization; engine-specific counters are not a substitute.
+        guard let number = statistics["Device Utilization %"] as? NSNumber,
+              CFGetTypeID(number) == CFNumberGetTypeID(),
+              (0...100).contains(number.doubleValue) else { return nil }
+        return number.doubleValue
+    }
+
+    private func powerStatus() -> HostMetrics.Power? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
+        let source: HostMetrics.Power.Source? = switch IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? {
+        case kIOPMACPowerKey: .ac
+        case kIOPMBatteryPowerKey: .battery
+        case kIOPMUPSPowerKey: .ups
+        default: nil
+        }
+        let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] ?? []
+        let battery = sources.lazy.compactMap { handle -> HostMetrics.Power.Battery? in
+            guard let description = IOPSGetPowerSourceDescription(info, handle)?.takeUnretainedValue() as? [String: Any]
+            else { return nil }
+            return HostMetrics.Power.Battery(description: description)
+        }.first
+        return HostMetrics.Power(source: source, battery: battery)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import BenchmarkCore
 import Foundation
+import IOKit.ps
 import Testing
 @testable import MLPerfRunner
 
@@ -141,7 +142,7 @@ func baseRunExecutesAllConfigsWithBasePromptsAndIsOneHistoryEntry() async throws
     model.start(.benchmark)
     try await waitForCompletion(model)
     #expect(model.status == "Completed")
-    #expect(!model.metricsAreLive)
+    #expect(model.runStartedAt == nil)
     #expect(model.error == nil)
     #expect(model.records.count == 1)
     let record = try #require(model.records.first)
@@ -278,7 +279,7 @@ func failedConfigStopsTheQueueWithoutReportingSuiteSuccess() async throws {
     model.start(.benchmark)
     try await waitForCompletion(model)
     #expect(model.status == "Failed (exit 7)")
-    #expect(!model.metricsAreLive)
+    #expect(model.runStartedAt == nil)
     #expect(model.error != nil)
     let record = try #require(model.records.first)
     #expect(record.exitCode == 7)
@@ -312,7 +313,7 @@ func cancellingSuiteDoesNotStartLaterConfigs() async throws {
 }
 
 @Test @MainActor
-func metricsOpenForBenchmarksOnlyAndFreezeAfterCancellation() async throws {
+func benchmarkSamplesOnlyWhileUtilizationIsExpanded() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfMetrics-\(UUID().uuidString)")
     defer {
         do { try FileManager.default.removeItem(at: directory) }
@@ -325,40 +326,109 @@ func metricsOpenForBenchmarksOnlyAndFreezeAfterCancellation() async throws {
     #expect(!model.metricsExpanded)
     model.start(.enumerate)
     #expect(!model.metricsExpanded)
-    #expect(!model.metricsAreLive)
-    #expect(model.metrics == nil)
+    #expect(model.runStartedAt != nil)
+    #expect(model.utilization == nil)
     model.stop()
     try await waitForCompletion(model)
 
     model.start(.benchmark)
     #expect(model.metricsExpanded)
-    #expect(model.metricsAreLive)
-    model.metricsExpanded = false
+    let start = try #require(model.runStartedAt)
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while model.metrics?.host?.cpuBusyPercent == nil && .now < deadline {
+    while model.utilization?.cpuBusyPercent == nil && .now < deadline {
         try await Task.sleep(for: .milliseconds(20))
     }
-    #expect(!model.metricsExpanded)
-    let host = model.metrics?.host
-    model.stop()
-    try await waitForCompletion(model)
-    let cpu = try #require(host?.cpuBusyPercent)
-    let memory = try #require(host?.memory)
+    let cpu = try #require(model.utilization?.cpuBusyPercent)
+    let memory = try #require(model.utilization?.memory)
     #expect((0...100).contains(cpu))
     #expect((1...memory.totalBytes).contains(memory.availableBytes))
-    #expect(!model.metricsAreLive)
-    let stoppedElapsed = try #require(model.metrics?.elapsed)
-    #expect(stoppedElapsed >= .seconds(1))
+
+    model.metricsExpanded = false
+    #expect(model.utilization == nil)
+    let elapsedBeforeCollapse = start.duration(to: .now)
     try await Task.sleep(for: .milliseconds(1100))
-    #expect(model.metrics?.elapsed == stoppedElapsed)
+    #expect(model.isRunning)
+    #expect(model.utilization == nil)
+    #expect(model.runStartedAt == start)
+    #expect(start.duration(to: .now) > elapsedBeforeCollapse + .seconds(1))
+
+    model.metricsExpanded = true
+    let resumedDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.utilization?.cpuBusyPercent == nil && .now < resumedDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(model.utilization?.cpuBusyPercent != nil)
+
+    model.metricsExpanded = false
+    model.stop()
+    try await waitForCompletion(model)
+    #expect(model.runStartedAt == nil)
+    #expect(model.utilization == nil)
 
     let config = try #require(model.runConfigs.first)
     model.start(.benchmark, config: config)
     #expect(model.metricsExpanded)
-    #expect(model.metricsAreLive)
-    #expect(model.metrics?.host == nil)
+    #expect(model.runStartedAt != nil)
+    #expect(model.utilization == nil)
     model.stop()
     try await waitForCompletion(model)
+}
+
+@Test @MainActor
+func utilizationSamplesWhileIdleAndClearsWhenCollapsed() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfMetrics-\(UUID().uuidString)")
+    let model = AppModel(root: directory, storage: directory)
+    #expect(model.utilization == nil)
+    model.metricsExpanded = true
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.utilization?.cpuBusyPercent == nil && .now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let cpu = try #require(model.utilization?.cpuBusyPercent)
+    #expect((0...100).contains(cpu))
+    #expect(!model.isRunning)
+    #expect(model.runStartedAt == nil)
+    model.metricsExpanded = false
+    #expect(model.utilization == nil)
+}
+
+@Test
+func batteryChargeUsesPresentInternalBatteryEvenOnACPower() throws {
+    let description: [String: Any] = [
+        kIOPSTypeKey: kIOPSInternalBatteryType,
+        kIOPSIsPresentKey: true,
+        kIOPSPowerSourceStateKey: kIOPSACPowerValue,
+        kIOPSCurrentCapacityKey: 3200,
+        kIOPSMaxCapacityKey: 4000
+    ]
+    let battery = try #require(HostMetrics.Power.Battery(description: description))
+    #expect(battery.chargeFraction == 0.8)
+    let invalid = description.merging([kIOPSMaxCapacityKey: 0]) { _, new in new }
+    #expect(HostMetrics.Power.Battery(description: invalid)?.chargeFraction == nil)
+    let boolean = description.merging([kIOPSCurrentCapacityKey: true]) { _, new in new }
+    #expect(HostMetrics.Power.Battery(description: boolean)?.chargeFraction == nil)
+    let absent = description.merging([kIOPSIsPresentKey: false]) { _, new in new }
+    #expect(HostMetrics.Power.Battery(description: absent) == nil)
+    let ups = description.merging([kIOPSTypeKey: kIOPSUPSType]) { _, new in new }
+    #expect(HostMetrics.Power.Battery(description: ups) == nil)
+}
+
+@Test
+func memoryUtilizationUsesTheComplementOfAvailableMemory() {
+    #expect(HostMetrics.Memory(availableBytes: 60, totalBytes: 80).usedFraction == 0.25)
+    #expect(HostMetrics.Memory(availableBytes: 80, totalBytes: 80).usedFraction == 0)
+    #expect(HostMetrics.Memory(availableBytes: 0, totalBytes: 80).usedFraction == 1)
+    #expect(HostMetrics.Memory(availableBytes: 0, totalBytes: 0).usedFraction == nil)
+    #expect(HostMetrics.Memory(availableBytes: 81, totalBytes: 80).usedFraction == nil)
+}
+
+@Test
+func gpuUtilizationDistinguishesRealZeroFromMissingOrInvalidCounters() {
+    #expect(HostMetricsSampler.gpuUtilization(in: ["Device Utilization %": 0]) == 0)
+    #expect(HostMetricsSampler.gpuUtilization(in: ["Device Utilization %": 47.5]) == 47.5)
+    #expect(HostMetricsSampler.gpuUtilization(in: ["Renderer Utilization %": 25]) == nil)
+    #expect(HostMetricsSampler.gpuUtilization(in: ["Device Utilization %": 101]) == nil)
+    #expect(HostMetricsSampler.gpuUtilization(in: ["Device Utilization %": true]) == nil)
 }
 
 @Test

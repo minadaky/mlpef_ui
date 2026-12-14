@@ -98,9 +98,11 @@ final class AppModel {
     var progressFraction: Double?
     var progressContext: String?
     var progressWarning: String?
-    var metricsExpanded = false
-    private(set) var metricsAreLive = false
-    private(set) var metrics: RunMetrics?
+    var metricsExpanded = false {
+        didSet { updateUtilizationSampling() }
+    }
+    private(set) var utilization: HostMetrics?
+    private(set) var runStartedAt: ContinuousClock.Instant?
     var console = ""
     var commandText = ""
     var records: [RunRecord] = []
@@ -281,7 +283,8 @@ final class AppModel {
         progressDetail = nil
         progressFraction = nil
         progressWarning = nil
-        if mode == .benchmark { startMetrics(at: startedAt) }
+        runStartedAt = startedAt
+        if mode == .benchmark { metricsExpanded = true }
         Task {
             defer { runLock.release() }
             var result = mode == .enumerate ? "Devices verified" : "Completed"
@@ -393,7 +396,7 @@ final class AppModel {
                 suiteExit = nil
             }
             finish(id: id, status: result, exitCode: suiteExit)
-            if mode == .benchmark { finishMetrics(startedAt: startedAt) }
+            runStartedAt = nil
             isRunning = false
             isStopping = false
             session = nil
@@ -403,27 +406,27 @@ final class AppModel {
         }
     }
 
-    private func startMetrics(at startedAt: ContinuousClock.Instant) {
-        metrics = RunMetrics(elapsed: startedAt.duration(to: .now), host: nil)
-        metricsAreLive = true
-        metricsExpanded = true
+    private func updateUtilizationSampling() {
+        guard metricsExpanded else {
+            metricsTask?.cancel()
+            metricsTask = nil
+            utilization = nil
+            return
+        }
+        guard metricsTask == nil else { return }
         let sampler = HostMetricsSampler()
         metricsTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let host = await sampler.sample()
-                guard !Task.isCancelled, self != nil else { return }
-                self?.metrics = RunMetrics(elapsed: startedAt.duration(to: .now), host: host)
-                do { try await Task.sleep(for: .seconds(1)) }
-                catch { return } // Task.sleep throws on cancellation.
+            do {
+                while !Task.isCancelled {
+                    let host = try await sampler.sample()
+                    guard !Task.isCancelled, self != nil else { return }
+                    self?.utilization = host
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                // The panel was collapsed.
             }
         }
-    }
-
-    private func finishMetrics(startedAt: ContinuousClock.Instant) {
-        metricsTask?.cancel()
-        metricsTask = nil
-        metrics?.elapsed = startedAt.duration(to: .now)
-        metricsAreLive = false
     }
 
     private func appendOutput(_ data: Data, to logs: [FileHandle]) throws {
