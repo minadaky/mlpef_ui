@@ -241,7 +241,7 @@ final class AppModel {
         } else {
             guard mode == .enumerate ? canCheck : canRun else { return }
             queue = runConfigs
-            title = "Base benchmark"
+            title = "Platform benchmark"
             directoryLabel = nil
         }
         let id = UUID().uuidString

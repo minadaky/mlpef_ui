@@ -54,6 +54,7 @@ struct ResultsView: View {
     private func resultCard(_ entry: ConfigResults) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let result = entry.results {
+                let showCategoriesInline = result.summary.isEmpty && result.workload == "Agentic" && !result.categories.isEmpty
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(result.model).font(.headline).textSelection(.enabled)
@@ -71,25 +72,17 @@ struct ResultsView: View {
                 }
                 if !result.summary.isEmpty {
                     metricRows(result.summary)
-                } else if result.workload == "Agentic", !result.categories.isEmpty {
-                    Text("Per-category metrics below; no overall result reported.")
+                } else if showCategoriesInline {
+                    Text("Per-category metrics; no overall result reported.")
                         .font(.caption).foregroundStyle(.secondary)
+                    categoryRows(result.categories)
                 } else {
                     Text("No summary metrics reported. Inspect details or the result file.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 DisclosureGroup(isExpanded: detailsBinding(for: entry.id)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(result.categories) { category in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(category.name).font(.subheadline.bold())
-                                if category.metrics.isEmpty {
-                                    Text("No metrics reported.").foregroundStyle(.secondary)
-                                } else {
-                                    metricRows(category.metrics)
-                                }
-                            }
-                        }
+                        if !showCategoriesInline { categoryRows(result.categories) }
                         if !result.imageDetails.isEmpty { metricRows(result.imageDetails) }
                         Divider()
                         metadata("Scenario", result.scenario)
@@ -105,7 +98,7 @@ struct ResultsView: View {
                     }
                     .padding(.top, 8)
                 } label: {
-                    Text("Details & categories")
+                    Text(showCategoriesInline ? "Run details" : "Details & categories")
                         .clickableDisclosureHeader(isExpanded: detailsBinding(for: entry.id))
                 }
                 .font(.callout)
@@ -153,6 +146,19 @@ struct ResultsView: View {
             }
         }
         .font(.system(size: 12))
+    }
+
+    private func categoryRows(_ categories: [ResultCategory]) -> some View {
+        ForEach(categories) { category in
+            VStack(alignment: .leading, spacing: 5) {
+                Text(category.name).font(.subheadline.bold())
+                if category.metrics.isEmpty {
+                    Text("No metrics reported.").foregroundStyle(.secondary)
+                } else {
+                    metricRows(category.metrics)
+                }
+            }
+        }
     }
 
     private func metadata(_ name: String, _ value: String) -> some View {
