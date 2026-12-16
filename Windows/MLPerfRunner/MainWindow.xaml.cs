@@ -4,6 +4,7 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
@@ -11,7 +12,7 @@ namespace MLPerfRunner;
 
 public partial class MainWindow : Window
 {
-    private readonly string storage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MLPerf Runner");
+    private readonly string storage;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private IReadOnlyList<GraphicsAdapter> adapters = [];
     private List<Silicon> silicon = [];
@@ -21,6 +22,7 @@ public partial class MainWindow : Window
     private string? runtime;
     private string? runtimeError;
     private string? installationMessage;
+    private string? installationError;
     private bool canInstallHere;
     private Activity activity = new();
     private CancellationTokenSource? operation;
@@ -29,7 +31,24 @@ public partial class MainWindow : Window
     private HostMetrics? metrics;
     private double? installationFraction;
 
-    public MainWindow() => InitializeComponent();
+    public MainWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MLPerf Runner")) { }
+
+    internal MainWindow(string storage)
+    {
+        this.storage = storage;
+        InitializeComponent();
+        try
+        {
+            var state = DisclosureState.Load(Path.Combine(storage, "ui-state.json"));
+            HistoryPanel.IsExpanded = state.HistoryExpanded;
+            AdvancedPanel.IsExpanded = state.AdvancedExpanded;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            activity.Append($"Could not restore section preferences: {ex.Message}", false);
+            Error($"Could not restore section preferences: {ex.Message}");
+        }
+    }
 
     private async void WindowLoaded(object sender, RoutedEventArgs e)
     {
@@ -60,7 +79,7 @@ public partial class MainWindow : Window
             runtimeError = ex.Message;
         }
         ReloadCatalog();
-        LoadHistory(showResults: true);
+        LoadHistory();
         var setup = CanDownload ? InstallRuntime() : Task.CompletedTask;
         try
         {
@@ -99,6 +118,7 @@ public partial class MainWindow : Window
             {
                 catalog = Config.Load(runtime, RuntimeManifest.Platform, manifest);
                 runtimeError = null;
+                installationError = installationMessage = null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
                 KeyNotFoundException or InvalidOperationException or ArgumentOutOfRangeException)
@@ -111,27 +131,21 @@ public partial class MainWindow : Window
         RefreshControls();
     }
 
-    private void ReloadClick(object sender, RoutedEventArgs e) => ReloadCatalog();
-
     private bool CanDownload => canInstallHere && runtimeError is not null && runtime is not null &&
         !Directory.Exists(runtime) && !File.Exists(runtime);
 
     private void RefreshControls()
     {
         RefreshWorkloads();
-        SetupCard.Visibility = runtimeError is null && !installing ? Visibility.Collapsed : Visibility.Visible;
-        SetupText.Text = installing ? $"Installing MLPerf Client {manifest?.Version}" : runtimeError;
-        UpdateSetupDetail();
-        InstallButton.Visibility = installing || CanDownload ? Visibility.Visible : Visibility.Collapsed;
-        InstallButton.Content = installing ? "Cancel download" : installationMessage is null ? "Download MLPerf Client" : "Retry download";
-        InstallButton.IsEnabled = operation is null || (installing && operation.IsCancellationRequested == false);
-        ReloadButton.IsEnabled = operation is null;
+        SetupButton.Visibility = runtimeError is not null && operation is null ? Visibility.Visible : Visibility.Collapsed;
+        SetupButton.Content = CanDownload ? "Retry" : "Reload";
         bool readyToRun = hardwareReady && runtimeError is null && operation is null;
         BaseButton.IsEnabled = readyToRun && Suites.Candidates(catalog, BenchmarkPath.WindowsML).Any(Matches);
         IhvButton.IsEnabled = readyToRun && Suites.Candidates(catalog, BenchmarkPath.Ihv).Any(Matches);
         ProbeButton.IsEnabled = readyToRun && (Suites.Candidates(catalog, BenchmarkPath.WindowsML).Any() ||
             Suites.Candidates(catalog, BenchmarkPath.Ihv).Any());
         StopButton.Visibility = operation is null ? Visibility.Collapsed : Visibility.Visible;
+        StopButton.Content = installing ? "Cancel" : "Stop";
         StopButton.IsEnabled = operation?.IsCancellationRequested == false;
         FilterCatalog();
         RenderFooter();
@@ -170,24 +184,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateSetupDetail()
+    private async void SetupClick(object sender, RoutedEventArgs e)
     {
-        SetupDetail.Text = installationMessage ?? (runtime is not null && !canInstallHere
-            ? "A custom runtime path is configured. Install it separately, or remove MLPERF_RUNTIME_DIR to use the shared installer."
-            : "");
-        SetupDetail.Visibility = SetupDetail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private async void InstallClick(object sender, RoutedEventArgs e)
-    {
-        if (installing) StopClick(sender, e);
-        else await InstallRuntime();
+        if (CanDownload) await InstallRuntime();
+        else ReloadCatalog();
     }
 
     private async Task InstallRuntime()
     {
         if (operation is not null || manifest is null || runtime is null || !CanDownload) return;
         installing = true;
+        installationError = null;
         installationFraction = null;
         installationMessage = "Preparing runtime download...";
         using var source = new CancellationTokenSource();
@@ -202,7 +209,6 @@ public partial class MainWindow : Window
             if (operation != source || source.IsCancellationRequested) return;
             activity.Stage(update.Message);
             installationMessage = update.Message;
-            UpdateSetupDetail();
             installationFraction = update.Fraction;
             RenderFooter();
         });
@@ -215,12 +221,13 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
-            installationMessage = "Installation cancelled. Retry download when ready.";
+            installationMessage = "Installation cancelled. Retry when ready.";
             activity.Stage("Installation cancelled");
         }
         catch (Exception ex)
         {
-            installationMessage = ex.Message;
+            installationError = ex.Message;
+            activity.Append($"Runtime installation failed: {ex.Message}", false);
             activity.Stage("Installation failed");
         }
         finally { EndOperation(); }
@@ -452,6 +459,7 @@ public partial class MainWindow : Window
             metrics ??= new HostMetrics();
             lastMetrics = null;
             MetricsState.Text = "Sampling...";
+            MetricTiles.ItemsSource = UtilizationTile.From(null);
             UtilizationPanel.Visibility = Visibility.Visible;
         }
         else
@@ -467,14 +475,19 @@ public partial class MainWindow : Window
     {
         var progress = activity.Snapshot();
         StatusText.Text = operation?.IsCancellationRequested == true
-            ? installing ? "Cancelling download..." : "Stopping..." : progress.Status;
-        StatusDetail.Text = progress.Detail;
-        StatusDetail.Visibility = progress.Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ? installing ? "Cancelling download..." : "Stopping..."
+            : installing ? "Setting up MLPerf Client"
+            : installationError is not null ? "MLPerf Client installation failed"
+            : runtimeError is not null ? "MLPerf Client unavailable" : progress.Status;
+        StatusDetail.Text = installing ? installationMessage ?? progress.Detail
+            : installationError ?? (runtimeError is not null ? installationMessage ?? runtimeError : progress.Detail);
+        StatusDetail.Visibility = StatusDetail.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        StatusIndicator.Fill = (Brush)FindResource(runtimeError is not null && !installing ? "SetupWarning" : "Accent");
         var now = DateTimeOffset.Now;
         var elapsed = started is DateTimeOffset time ? (now - time).ToString(@"hh\:mm\:ss") : "";
-        ContextText.Text = progress.Context.Length > 0 ? progress.Context : "Platform | IHV";
+        ContextText.Text = progress.Context.Length > 0 ? progress.Context : "Platform \u00B7 WindowsML | IHV";
         ElapsedText.Text = elapsed;
-        ElapsedText.Visibility = elapsed.Length > 0 && metrics is null ? Visibility.Visible : Visibility.Collapsed;
+        ElapsedPanel.Visibility = elapsed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!string.Equals(ConsoleText.Text, progress.Text, StringComparison.Ordinal))
         {
             bool follow = ConsoleText.VerticalOffset >= ConsoleText.ExtentHeight - ConsoleText.ViewportHeight - 2;
@@ -498,7 +511,7 @@ public partial class MainWindow : Window
         }
         if (metrics is not null && (lastMetrics is null || now - lastMetrics >= TimeSpan.FromSeconds(1)))
         {
-            MetricTiles.ItemsSource = UtilizationTile.From(metrics.Sample(), elapsed);
+            MetricTiles.ItemsSource = UtilizationTile.From(metrics.Sample());
             MetricsState.Text = "Live \u00B7 System-wide";
             lastMetrics = now;
         }
@@ -510,9 +523,7 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = false;
         if (installing)
         {
-            InstallButton.IsEnabled = false;
             installationMessage = "Cancelling download...";
-            UpdateSetupDetail();
         }
         RenderFooter();
     }
@@ -540,6 +551,16 @@ public partial class MainWindow : Window
             timer.Stop();
             metrics?.Dispose();
             metrics = null;
+            try
+            {
+                new DisclosureState(HistoryPanel.IsExpanded, AdvancedPanel.IsExpanded)
+                    .Save(Path.Combine(storage, "ui-state.json"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, $"Could not save section preferences: {ex.Message}", "MLPerf Runner",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
     }
 }
