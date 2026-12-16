@@ -6,6 +6,28 @@ import Testing
 @testable import MLPerfRunner
 
 @Test @MainActor
+func brandingLoadsBundledIconAndCachesIt() throws {
+    let url = try #require(Bundle.module.url(forResource: "AppIcon", withExtension: "icns"))
+    let expected = try #require(NSImage(contentsOf: url))
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let image = Branding.loadIcon(from: [missing, url])
+    #expect(image.tiffRepresentation == expected.tiffRepresentation)
+    #expect(Branding.icon === Branding.icon)
+}
+
+@Test @MainActor
+func brandingFallsBackForMissingOrUnreadableArtwork() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).icns")
+    try Data("invalid icon".utf8).write(to: url)
+    defer {
+        do { try FileManager.default.removeItem(at: url) }
+        catch { Issue.record(error) }
+    }
+    #expect(Branding.loadIcon(from: []).isValid)
+    #expect(Branding.loadIcon(from: [url]).isValid)
+}
+
+@Test @MainActor
 func defaultRuntimeUsesSharedStorageAndBundledPinnedManifest() throws {
     let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfShared-\(UUID().uuidString)")
     let model = AppModel(storage: storage)

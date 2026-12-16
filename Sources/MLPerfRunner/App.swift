@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import OSLog
 
 @main
 struct MLPerfRunnerApp: App {
@@ -66,7 +67,10 @@ private struct AboutView: View {
     }
 }
 
+@MainActor
 enum Branding {
+    private static let logger = Logger(subsystem: "org.mlperf.runner.prototype", category: "Branding")
+
     @MainActor static let dockIcon: NSImage = {
         let size = 1024
         let bounds = NSRect(x: 0, y: 0, width: size, height: size)
@@ -93,12 +97,19 @@ enum Branding {
         return image
     }()
 
-    static var icon: NSImage {
-        guard let url = Bundle.module.url(forResource: "AppIcon", withExtension: "icns"),
-              let image = NSImage(contentsOf: url) else {
-            preconditionFailure("The bundled upstream app icon is missing.")
+    static let icon = loadIcon(from: [
+        Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+        Bundle.module.url(forResource: "AppIcon", withExtension: "icns")
+    ].compactMap { $0 })
+
+    static func loadIcon(from urls: [URL]) -> NSImage {
+        for url in urls {
+            if let image = NSImage(contentsOf: url) {
+                return image
+            }
         }
-        return image
+        logger.error("The bundled upstream app icon is missing or unreadable; using the application icon.")
+        return NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
     }
 }
 

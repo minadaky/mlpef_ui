@@ -273,6 +273,8 @@ The Mac application icon is the unmodified
 [upstream MLPerf macOS icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.icns),
 used for the app bundle, Dock, compact header, and About window. Its source attribution and upstream
 Apache 2.0 license are in `Sources/MLPerfRunner/Resources/`.
+The header and About artwork is cached; missing or unreadable artwork is logged
+and uses the application icon instead of terminating the app.
 The Dock rendering adds transparent padding around the full-bleed artwork to
 match native Mac icon sizing; the source asset is unchanged. Windows embeds the
 [upstream Windows icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.ico)
