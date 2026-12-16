@@ -137,7 +137,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Base benchmark").font(.system(size: 19, weight: .semibold))
+                    Text("Platform benchmark").font(.system(size: 19, weight: .semibold))
                     Text("All standard Mac MLX workloads. No model selection needed.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
@@ -176,7 +176,7 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "play.fill").font(.system(size: 10))
-                        Text("Run base benchmark").font(.system(size: 12, weight: .semibold))
+                        Text("Run platform benchmark").font(.system(size: 12, weight: .semibold))
                     }
                     .padding(.horizontal, 10).padding(.vertical, 6)
                 }
@@ -323,7 +323,7 @@ struct ContentView: View {
     }
 
     private var bottomBar: some View {
-        let context = model.progressContext ?? "Base suite · MLX · \(model.runConfigs.count) configs"
+        let context = model.progressContext ?? "Platform · MLX · \(model.runConfigs.count) configs"
         return VStack(spacing: 0) {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {

@@ -1,8 +1,8 @@
 # MLPerf Runner
 
-A small, native macOS frontend for **MLPerf Client 2.5**. SwiftUI owns the
-interface; the official, unmodified client owns downloads, inference, and results.
-There is no source or library dependency on MLPerf Client.
+A small, native macOS and Windows frontend for **MLPerf Client 2.5**. SwiftUI
+and WPF own their respective interfaces; the official, unmodified client owns
+inference and results. There is no source or library dependency on MLPerf Client.
 
 ## Run on a Mac
 
@@ -35,15 +35,15 @@ checkout-local installations are unchanged and can be used through this override
 The optional `python3 scripts/setup-runtime.py --platform macos` command uses the
 same manifest and shared destination; Python 3 is needed only for that script.
 
-## Interface
+## Mac interface
 
 - **Compact header:** the logo, app name, and client version sit above the detected
   hardware card, without a marketing headline or client-installed badge. Runtime
   installation controls appear only when setup is needed.
 - **One page, one Mac run:** no sidebar, execution-path picker, model picker, or
-  extended-run option. **Run base benchmark** queues every standard Mac MLX
+  extended-run option. **Run platform benchmark** queues every standard Mac MLX
   config with `--prompts base`, using the official configs without modification.
-  The button sits at the bottom-right of the Base benchmark card. Run history
+  The button sits at the bottom-right of the Platform benchmark card. Run history
   comes before Advanced; the compact footer shows live status on the left and
   grey run context on the right.
   Models and workloads are listed before running:
@@ -84,8 +84,9 @@ same manifest and shared destination; Python 3 is needed only for that script.
   history entry is reported without hiding other readable runs.
 - **Completed results:** **View results** in Run history opens a sheet with each
   model/workload's original MLPerf metrics and units. Completed benchmark rows
-  show only **View results**; other rows retain **Show files**. Expand **Details & categories**
-  for per-category language/agentic metrics, image timings, and recorded run
+  show only **View results**; other rows retain **Show files**. Agentic workloads
+  with no overall result show their category metrics directly. Expand **Details & categories**
+  for additional category metrics, image timings, and recorded run
   context. Compact cards show benchmark success; positive result verification
   appears only in details, without an unverified label. No combined score is
   invented. Missing or unreadable `config-N/results.json` files
@@ -127,7 +128,7 @@ dependencies. Browsing the catalog downloads no model weights. Normal download
 behavior reuses cached files; adding models to a suite naturally adds their required
 downloads. A config-provided archive can contain multiple files.
 
-**Run base benchmark** starts immediately, without a confirmation dialog.
+**Run platform benchmark** starts immediately, without a confirmation dialog.
 Individual config runs still ask for confirmation. Benchmarks can require multi-GB
 downloads and substantial resources. Review the upstream licenses with **View licenses**
 in **Help → About MLPerf Runner** (also available from the standard app menu).
@@ -162,23 +163,87 @@ its path separators to ` - ` so workload, model, and provider remain distinguish
 `llm - qwen3 - macOS_llamacpp-Metal_GPU - 2026-12-14_15-41-36.007`.
 Existing run directories are not renamed.
 
-## Windows scope
+## Run on Windows
 
-The Windows UI is intentionally deferred until the Mac interaction is approved.
-The downloader is ready for either official Windows CLI architecture:
+The Windows frontend is **one `MLPerfRunner.exe`** for x64 and ARM64. It targets
+the .NET Framework 4.8 included even in the original Windows 11 release. There
+are no companion files, app frameworks to install, or elevated permissions needed
+for the UI. The official MLPerf Client still requires supported hardware and
+drivers, disk space, and the [Visual C++ Redistributable listed by MLCommons](https://mlcommons.org/benchmarks/client/#minimum-system-requirements).
 
-```sh
-python3 scripts/setup-runtime.py --platform windows-x64
-python3 scripts/setup-runtime.py --platform windows-arm64
+To build the EXE from source, use the .NET 10 SDK from the repository root in
+PowerShell. The SDK and framework reference assemblies are build-time only:
+
+```powershell
+dotnet build .\Windows\MLPerfRunner\MLPerfRunner.csproj -c Release
+.\Windows\MLPerfRunner\bin\Release\net48\MLPerfRunner.exe
 ```
 
-These install separate, ignored runtime directories and do not implement a
-Windows frontend. The intended Windows UX has two top-level paths: WindowsML
-(platform) and device-matched IHV optimized, backed by runtime device enumeration.
-No Windows compatibility is claimed by this Mac prototype.
-The Windows metrics panel should show **NPU activity** in place of **ANE
-activity**, with the same grayed-out state when the OS or driver does not
-provide a supported utilization counter.
+For distribution, copy only `MLPerfRunner.exe` from that directory.
+
+When the shared runtime is missing, Windows automatically downloads the pinned
+release for the OS's native architecture and the verified config catalog on
+launch. The download can be cancelled or retried; an existing runtime is never
+replaced automatically. Runtime, shared cache, and run history live under
+`%LOCALAPPDATA%\MLPerf Runner`. Set `MLPERF_RUNTIME_DIR`
+before launching to use an existing installation of the same version and
+architecture. The app does not install into an override.
+
+The Windows app uses the Mac's compact header, hardware card, and benchmark
+card layout, followed by Run history and Advanced. The two benchmark cards
+sit side by side:
+
+| Path | What runs |
+| --- | --- |
+| **Platform benchmark** | Uses only official **WindowsML** configs, across the vendors and devices supported by the installed release. |
+| **IHV optimized path** | Uses vendor-specific configs such as CUDA, OpenVINO, Ryzen AI, or QNN. It automatically picks one verified device and config per workload. |
+
+Both use base prompts and the same cache, and run sequentially. Automatic runs
+probe configs that match detected hardware or were previously verified by the
+client. The official CLI checks support again before picking a config. The app prioritizes
+verified GPUs with at least 2 GiB of dedicated VRAM, then hybrid NPU/GPU configs,
+NPUs, other GPUs, and NPU/CPU hybrids. Windows' DXGI high-performance adapter order
+breaks GPU ties; verified NVFP4 variants are preferred on recognized Blackwell GPUs.
+This is a hardware-based performance preference, not a measured ranking or a
+guarantee that a model fits in memory. The chosen config and any pinned device
+are recorded with the results. Providers that don't accept a device ID choose
+their own device. Each workload names the vendor of each participating CPU,
+GPU, or NPU, plus the API stack, such as **WinML / TensorRT RTX** or
+**llama.cpp / CUDA**. Hybrid workloads identify the chips separately: a
+configuration's vendor does not set the CPU brand. Hardware is a preview until
+the client verifies support; the cards then show the selection from the latest check.
+
+WindowsML does not fall back to a vendor backend, and the IHV path does not fall
+back to WindowsML. The official release doesn't provide every workload on every
+device. A run records unpackaged or unsupported workloads as unavailable and
+runs the rest; it fails explicitly if there are no verified configs. An inference
+failure stops the remaining queue. If WindowsML reports a catalog acquisition
+error, check the provider diagnostics in **Activity & command** and see
+[Microsoft's WindowsML troubleshooting guide](https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/execution-provider-errors).
+Device checks can download provider dependencies
+but not model weights; benchmark runs can download multiple GB. Review the
+licenses in the installed runtime's `EULA` folder before running. Agentic
+workloads can execute generated Python.
+
+**Advanced** has a searchable catalog with **Show config** and **Run config**
+on each runnable row. **Run config** starts immediately with base prompts;
+catalog-only rows can be viewed but not run. **Matching this PC** requires the
+accelerators in the config, from the right vendor, or a successful device check.
+Turn it off to browse nonmatching configs. The optional **Check device** can
+probe all packaged suite configs, including ones missed by Windows detection.
+The raw Activity & command log stays in Advanced. The footer shows progress
+and elapsed time. Expand **System utilization** for CPU busy, available RAM,
+GPU and NPU activity, power source, and elapsed time. Unavailable counters
+are muted rather than shown as zero. Run history opens when results are available. **View results** uses the
+same layout as the Mac, with visible summary metrics (or agentic category
+metrics when no overall result is reported), a file link per card, and optional
+run details. Deleting a run leaves the cache and runtime alone.
+
+Run the Windows frontend tests without downloading models:
+
+```powershell
+dotnet run --project .\Windows\MLPerfRunner.Tests\MLPerfRunner.Tests.csproj
+```
 
 ## Development
 
@@ -204,9 +269,11 @@ requires large model downloads and is intentionally not run by setup, build, or 
 This is an independent prototype, not an official MLCommons application or a
 claim of submission-compliant results.
 
-The application icon is the unmodified
+The Mac application icon is the unmodified
 [upstream MLPerf macOS icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.icns),
 used for the app bundle, Dock, compact header, and About window. Its source attribution and upstream
 Apache 2.0 license are in `Sources/MLPerfRunner/Resources/`.
 The Dock rendering adds transparent padding around the full-bleed artwork to
-match native Mac icon sizing; the source asset is unchanged.
+match native Mac icon sizing; the source asset is unchanged. Windows embeds the
+[upstream Windows icon](https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.ico)
+in the EXE for the taskbar, window, and header.

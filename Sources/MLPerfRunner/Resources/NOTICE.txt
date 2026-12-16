@@ -1,5 +1,7 @@
 AppIcon.icns is the unmodified MLPerf Client macOS application icon from:
 https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.icns
+AppIcon.ico is the unmodified MLPerf Client Windows application icon from:
+https://github.com/mlcommons/mlperf_client/blob/d728dde01c4d15307513e74244191eb4d2d302b0/src/gui/resources/AppIcon.ico
 
 Upstream project: https://github.com/mlcommons/mlperf_client
 Upstream Apache 2.0 license: MLPerf-Client-LICENSE.txt (included alongside this file).
