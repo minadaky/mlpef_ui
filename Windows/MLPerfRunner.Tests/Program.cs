@@ -1,4 +1,5 @@
 using MLPerfRunner;
+using System.IO;
 
 const string fixture = """
     {"Model Name":"Qwen 3 8B","Scenario Name":"qwen3","Benchmark Success":true,
@@ -66,6 +67,156 @@ static void Require(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
 }
+
+var samplingTiles = UtilizationTile.From(null);
+Require(samplingTiles.Length == 5 && samplingTiles.All(tile => !tile.HasValue && tile.Detail == "Sampling..."),
+    "The utilization panel must contain five compact meters and distinguish initial sampling.");
+const ulong gib = 1024UL * 1024 * 1024;
+var hostSample = new HostSample(.32, 3 * gib, 16 * gib, 0, null, .77, "AC power");
+var meters = UtilizationTile.From(hostSample);
+Require(meters[1].Title == "RAM used" && meters[1].Fraction == .8125 &&
+    meters[1].Detail.EndsWith(" GiB available") && meters[1].AccessibleName.Contains(meters[1].Reading),
+    "RAM must show the complement of available memory, with available GiB beneath the dial.");
+Require(meters[2].HasValue && meters[2].Fraction == 0 && meters[2].ArcPath is null &&
+    !meters[3].HasValue && meters[3].Detail == "Unavailable" && meters[3].Reading == "\u2014",
+    "A measured idle GPU must remain distinct from an unavailable NPU.");
+Require(meters[4] is { Title: "Battery", Fraction: .77, IsAcPower: true, IsPower: false } &&
+    meters[4].AccessibleName.Contains("AC power") && meters[4].AccessibleName.Contains(meters[4].Reading),
+    "AC power must not hide battery charge, including from accessibility.");
+var desktopPower = UtilizationTile.From(hostSample with { Battery = null })[4];
+Require(desktopPower is { Title: "Power", IsPower: true, HasValue: false, HasPowerSource: true, IsAcPower: true },
+    "A desktop must show a power icon and source badge without inventing a battery percentage.");
+var batteryPower = UtilizationTile.From(hostSample with { Battery = 0, PowerSource = "On battery" })[4];
+Require(batteryPower is { Title: "Battery", Fraction: 0, IsAcPower: false, HasPowerSource: true, IsPower: false },
+    "An empty battery must still show a measured battery dial and battery-source badge.");
+var invalidMeters = UtilizationTile.From(hostSample with
+{
+    TotalMemory = 0, Cpu = double.NaN, Gpu = double.PositiveInfinity, Battery = null, PowerSource = null
+});
+Require(invalidMeters.All(tile => !tile.HasValue) && !invalidMeters[4].HasPowerSource &&
+    invalidMeters[4].Detail == "Unavailable",
+    "Invalid memory totals, nonfinite counters, and missing power data must remain unavailable.");
+Require(!UtilizationTile.From(hostSample with { AvailableMemory = 17 * gib })[1].HasValue,
+    "Available memory greater than total must not generate a misleading used percentage.");
+var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+try
+{
+    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+    var dial = UtilizationTile.From(hostSample with { Cpu = 1.1 })[0];
+    Require(dial.Fraction == 1 && dial.ArcPath is not null && dial.ArcPath.Split('A').Length == 3,
+        "A full dial must remain drawable when a counter exceeds 100%.");
+    Require(UtilizationTile.From(hostSample)[0].ArcPath?.Contains(".") == true,
+        "Dial geometry must retain invariant decimal separators in a comma-decimal locale.");
+}
+finally { System.Globalization.CultureInfo.CurrentCulture = previousCulture; }
+
+Exception? footerFailure = null;
+string uiStorage = Path.Combine(Path.GetTempPath(), "mlperf-ui-test-" + Guid.NewGuid().ToString("N"));
+var footerThread = new Thread(() =>
+{
+    try
+    {
+        var app = new App();
+        app.InitializeComponent();
+        var window = new MainWindow(uiStorage);
+        Require(!window.HistoryPanel.IsExpanded && !window.AdvancedPanel.IsExpanded,
+            "Run history and Advanced must both start collapsed on first launch.");
+        var template = (System.Windows.DataTemplate)window.FindResource("UtilizationTile");
+        var tile = (System.Windows.Controls.Border)template.LoadContent();
+        tile.DataContext = UtilizationTile.From(hostSample with { Cpu = 1 })[0];
+        tile.Measure(new System.Windows.Size(176, 70));
+        tile.Arrange(new System.Windows.Rect(0, 0, 176, 70));
+        tile.UpdateLayout();
+        var dial = (System.Windows.Controls.Grid)((System.Windows.Controls.Grid)tile.Child).Children[0];
+        var track = (System.Windows.Shapes.Ellipse)dial.Children[0];
+        var arc = (System.Windows.Shapes.Path)dial.Children[1];
+        var trackBounds = track.RenderedGeometry.Bounds;
+        var trackOrigin = track.TranslatePoint(new System.Windows.Point(), dial);
+        trackBounds.Offset(trackOrigin.X, trackOrigin.Y);
+        var arcBounds = arc.Data.Bounds;
+        var arcOrigin = arc.TranslatePoint(new System.Windows.Point(), dial);
+        arcBounds.Offset(arcOrigin.X, arcOrigin.Y);
+        Require(Math.Abs(trackBounds.Left - arcBounds.Left) < .01 && Math.Abs(trackBounds.Top - arcBounds.Top) < .01 &&
+            Math.Abs(trackBounds.Width - arcBounds.Width) < .01 && Math.Abs(trackBounds.Height - arcBounds.Height) < .01,
+            "The utilization track and progress arc must share the same centerline bounds.");
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        void Set(string name, object? value) => typeof(MainWindow).GetField(name, flags)!.SetValue(window, value);
+        void Refresh() => typeof(MainWindow).GetMethod("RefreshControls", flags)!.Invoke(window, null);
+        Require(window.FindName("SetupCard") is null, "Runtime setup must not add a missing-client card to the page.");
+        Set("runtime", Path.Combine(Path.GetTempPath(), "mlperf-footer-test-" + Guid.NewGuid().ToString("N")));
+        Set("runtimeError", "MLPerf Client is not installed.");
+        Set("canInstallHere", true);
+        Refresh();
+        Require(window.StatusText.Text == "MLPerf Client unavailable" &&
+            window.StatusDetail.Text == "MLPerf Client is not installed." &&
+            window.SetupButton.Visibility == System.Windows.Visibility.Visible &&
+            (string)window.SetupButton.Content == "Retry",
+            "A missing shared runtime must expose its status and retry action in the footer.");
+        using var cancellation = new CancellationTokenSource();
+        Set("operation", cancellation);
+        Set("installing", true);
+        Set("installationMessage", "Downloading the official MLPerf Client...");
+        Set("installationFraction", .4);
+        Refresh();
+        Require(window.StatusText.Text == "Setting up MLPerf Client" &&
+            window.StatusDetail.Text == "Downloading the official MLPerf Client..." &&
+            window.Progress.Visibility == System.Windows.Visibility.Visible && window.Progress.Value == .4 &&
+            window.SetupButton.Visibility == System.Windows.Visibility.Collapsed &&
+            (string)window.StopButton.Content == "Cancel" && window.StopButton.IsEnabled,
+            "Automatic setup must show download progress and Cancel only in the footer.");
+        cancellation.Cancel();
+        Refresh();
+        Require(window.StatusText.Text == "Cancelling download..." && !window.StopButton.IsEnabled,
+            "Cancellation must remain visible and cannot be requested twice.");
+        Set("operation", null);
+        Set("installing", false);
+        Set("installationMessage", "Installation cancelled. Retry when ready.");
+        Refresh();
+        Require(window.StatusDetail.Text.Contains("cancelled") &&
+            window.SetupButton.Visibility == System.Windows.Visibility.Visible &&
+            window.Progress.Visibility == System.Windows.Visibility.Collapsed &&
+            window.ProgressPulse.Visibility == System.Windows.Visibility.Collapsed,
+            "Cancelled setup must offer Retry and remove active progress.");
+        Set("installationError", "Release archive SHA-256 does not match the pinned digest.");
+        Refresh();
+        Require(window.StatusText.Text == "MLPerf Client installation failed" && window.StatusDetail.Text.Contains("SHA-256"),
+            "Installation failures must retain their diagnostic in the footer rather than show Ready.");
+        Set("canInstallHere", false);
+        Refresh();
+        Require((string)window.SetupButton.Content == "Reload",
+            "Custom or existing runtimes must offer Reload rather than an unsafe overwrite.");
+        Set("installationError", null);
+        Set("installationMessage", null);
+        Set("runtimeError", null);
+        Refresh();
+        Require(window.SetupButton.Visibility == System.Windows.Visibility.Collapsed && window.StatusDetail.Text.Length == 0,
+            "A ready runtime must not retain setup actions or stale errors.");
+        window.HistoryPanel.IsExpanded = true;
+        window.Close();
+        var reopened = new MainWindow(uiStorage);
+        Require(reopened.HistoryPanel.IsExpanded && !reopened.AdvancedPanel.IsExpanded,
+            "The next launch must restore Run history and Advanced independently.");
+        reopened.HistoryPanel.IsExpanded = false;
+        reopened.AdvancedPanel.IsExpanded = true;
+        reopened.Close();
+        var reopenedAgain = new MainWindow(uiStorage);
+        Require(!reopenedAgain.HistoryPanel.IsExpanded && reopenedAgain.AdvancedPanel.IsExpanded,
+            "Subsequent launches must retain the user's latest expanded and collapsed choices.");
+        reopenedAgain.Close();
+        File.WriteAllText(Path.Combine(uiStorage, "ui-state.json"), "{\"HistoryExpanded\":\"invalid\",\"AdvancedExpanded\":false}");
+        bool rejected = false;
+        try { DisclosureState.Load(Path.Combine(uiStorage, "ui-state.json")); }
+        catch (InvalidDataException) { rejected = true; }
+        Require(rejected, "Invalid stored preferences must be reported rather than silently accepted.");
+        app.Shutdown();
+    }
+    catch (Exception ex) { footerFailure = ex; }
+});
+footerThread.SetApartmentState(ApartmentState.STA);
+footerThread.Start();
+footerThread.Join();
+if (Directory.Exists(uiStorage)) Directory.Delete(uiStorage, recursive: true);
+if (footerFailure is not null) throw new InvalidOperationException("Footer setup regression failed.", footerFailure);
 
 var adapters = Graphics.HighPerformanceFirst();
 Console.WriteLine("DXGI: " + string.Join(", ", adapters.Select(adapter => adapter.Name)));

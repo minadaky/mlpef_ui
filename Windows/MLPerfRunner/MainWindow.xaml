@@ -10,6 +10,7 @@
         <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
         <SolidColorBrush x:Key="MeterTrack" Color="#26316451"/>
         <SolidColorBrush x:Key="MeterCard" Color="#F4F4F3"/>
+        <SolidColorBrush x:Key="SetupWarning" Color="#B56B18"/>
         <Style x:Key="BenchmarkHeading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
             <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/>
             <Setter Property="FontSize" Value="19"/>
@@ -106,38 +107,127 @@
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="UtilizationTile">
-            <Border CornerRadius="6" Background="{StaticResource MeterCard}" Margin="0,0,6,0" Padding="10"
-                    Height="112" ToolTip="{Binding ToolTip}" AutomationProperties.Name="{Binding AccessibleName}">
-                <StackPanel>
-                    <StackPanel.Style>
-                        <Style TargetType="StackPanel">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding HasValue}" Value="False">
-                                    <Setter Property="TextBlock.Foreground" Value="{StaticResource Muted}"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </StackPanel.Style>
-                    <TextBlock Text="{Binding Title}" FontSize="11"/>
-                    <TextBlock Text="{Binding Reading}" Margin="0,4,0,0" FontSize="13" FontWeight="SemiBold"/>
-                </StackPanel>
+            <Border CornerRadius="8" Background="{StaticResource MeterCard}" Margin="4,0" Padding="8,0"
+                    Height="70" ToolTip="{Binding ToolTip}" AutomationProperties.Name="{Binding AccessibleName}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="46"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid Width="46" Height="46" VerticalAlignment="Center">
+                        <Ellipse StrokeThickness="4">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Stroke" Value="{StaticResource MeterTrack}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasValue}" Value="False">
+                                            <Setter Property="Stroke" Value="#1F316451"/>
+                                            <Setter Property="StrokeDashArray" Value="0.5,0.75"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <Path Data="{Binding ArcPath}" Stroke="{StaticResource Accent}" StrokeThickness="4"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                        <TextBlock Text="{Binding Reading}" FontSize="12" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="NoWrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasValue}" Value="False">
+                                            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsPower}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Path Data="M25,14 L18,24 H23 L21,32 L29,21 H24 Z"
+                              Stroke="{StaticResource Muted}" StrokeThickness="1.3" StrokeLineJoin="Round"
+                              Visibility="{Binding IsPower, Converter={StaticResource VisibleWhenTrue}}"/>
+                    </Grid>
+                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasValue}" Value="False"/>
+                                                <Condition Binding="{Binding HasPowerSource}" Value="False"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding Detail}" Margin="0,3,0,0" FontSize="10" Foreground="{StaticResource Muted}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasPowerSource}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Border CornerRadius="9" Padding="6,3" Margin="0,3,0,0" HorizontalAlignment="Left"
+                                Visibility="{Binding HasPowerSource, Converter={StaticResource VisibleWhenTrue}}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#1A316451"/>
+                                    <Setter Property="TextElement.Foreground" Value="{StaticResource Ink}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAcPower}" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource Accent}"/>
+                                            <Setter Property="TextElement.Foreground" Value="White"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M5,0 L0,6 H3 L2,11 L8,4 H4 Z" Width="8" Height="11" Margin="0,0,3,0"
+                                      Fill="White" VerticalAlignment="Center"
+                                      Visibility="{Binding IsAcPower, Converter={StaticResource VisibleWhenTrue}}"/>
+                                <TextBlock Text="{Binding PowerSource}" FontSize="10" FontWeight="SemiBold"
+                                           TextWrapping="NoWrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
             </Border>
         </DataTemplate>
+        <Style x:Key="UtilizationToggle" TargetType="ToggleButton" BasedOn="{StaticResource FluentButtonBase}">
+            <Setter Property="MinHeight" Value="22"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="#EDF2EF"/>
+                    <Setter Property="BorderBrush" Value="#BEC9C3"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#DFE5DF" BorderThickness="0,1,0,0">
             <StackPanel>
                 <Border x:Name="UtilizationPanel" BorderBrush="#DFE5DF" BorderThickness="0,0,0,1"
-                        Padding="30,10,24,10" Visibility="Collapsed">
+                        Padding="30,10" Visibility="Collapsed">
                     <StackPanel>
-                        <DockPanel Margin="0,0,8,7">
+                        <DockPanel Margin="0,0,0,7">
                             <TextBlock x:Name="MetricsState" DockPanel.Dock="Right" FontSize="11"
                                        Foreground="{StaticResource Muted}"/>
                             <TextBlock Text="System utilization" FontSize="12" FontWeight="SemiBold"/>
                         </DockPanel>
-                        <ItemsControl x:Name="MetricTiles" ItemTemplate="{StaticResource UtilizationTile}">
+                        <ItemsControl x:Name="MetricTiles" Margin="-4,0" ItemTemplate="{StaticResource UtilizationTile}">
                             <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><UniformGrid Columns="6"/></ItemsPanelTemplate>
+                                <ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                         </ItemsControl>
                     </StackPanel>
@@ -148,24 +238,33 @@
                         <ColumnDefinition Width="165"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
                         <DockPanel>
-                            <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Margin="0,0,6,0"
+                            <Ellipse x:Name="StatusIndicator" DockPanel.Dock="Left" Width="6" Height="6" Margin="0,0,6,0"
                                      Fill="{StaticResource Accent}"/>
-                            <TextBlock x:Name="StatusText" Text="Ready when you are" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock x:Name="StatusText" Text="Ready when you are" FontSize="12" FontWeight="Medium"
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </DockPanel>
                         <TextBlock x:Name="StatusDetail" FontSize="10" Foreground="{StaticResource Muted}" Margin="12,1,0,0"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0" TextBlock.TextAlignment="Right">
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="14,0" TextBlock.TextAlignment="Right">
                         <TextBlock x:Name="ContextText" FontSize="10" Foreground="{StaticResource Muted}"
-                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                        <TextBlock x:Name="ElapsedText" FontSize="10" Foreground="{StaticResource Muted}" FontFamily="Consolas"
-                                   AutomationProperties.Name="Elapsed time" Margin="0,1,0,0"/>
+                                   TextWrapping="Wrap" MaxHeight="28" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        <StackPanel x:Name="ElapsedPanel" Orientation="Horizontal" HorizontalAlignment="Right"
+                                    Margin="0,1,0,0" Visibility="Collapsed">
+                            <Path Data="M9,5 A4,4 0 1 1 1,5 A4,4 0 1 1 9,5 M5,2.5 V5 H7"
+                                  Width="10" Height="10" Margin="0,0,4,0" Stroke="{StaticResource Muted}"
+                                  StrokeThickness="1" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ElapsedText" FontSize="10" Foreground="{StaticResource Muted}" FontFamily="Consolas"
+                                       AutomationProperties.Name="Elapsed time"/>
+                        </StackPanel>
                     </StackPanel>
-                    <ToggleButton x:Name="Utilization" Grid.Column="2" VerticalAlignment="Center" Padding="9,4"
+                    <Button x:Name="SetupButton" Grid.Column="2" Content="Retry" Click="SetupClick" Visibility="Collapsed"
+                            VerticalAlignment="Center" Margin="0,0,8,0" MinWidth="51" MinHeight="22" Padding="8,2"/>
+                    <ToggleButton x:Name="Utilization" Grid.Column="3" VerticalAlignment="Center" Style="{StaticResource UtilizationToggle}"
                                   Checked="MetricsChanged" Unchecked="MetricsChanged"
                                   AutomationProperties.Name="System utilization">
                         <StackPanel Orientation="Horizontal">
@@ -185,8 +284,8 @@
                             <TextBlock Text="System utilization" FontSize="11"/>
                         </StackPanel>
                     </ToggleButton>
-                    <Button x:Name="StopButton" Grid.Column="3" Content="Stop" Click="StopClick" Visibility="Collapsed"
-                            VerticalAlignment="Center" Margin="8,0,0,0" MinWidth="61"/>
+                    <Button x:Name="StopButton" Grid.Column="4" Content="Stop" Click="StopClick" Visibility="Collapsed"
+                            VerticalAlignment="Center" Margin="8,0,0,0" MinWidth="61" MinHeight="22" Padding="8,2"/>
                 </Grid>
                 <Grid Height="5">
                     <ProgressBar x:Name="Progress" Minimum="0" Maximum="1" Visibility="Collapsed"
@@ -248,17 +347,6 @@
                                        FontFamily="Segoe UI Variable Display, Segoe UI"/>
                             <TextBlock x:Name="HardwareText" FontSize="12" Margin="0,5,0,0" Foreground="{StaticResource Muted}"/>
                             <TextBlock x:Name="AcceleratorText" FontSize="11" Margin="0,4,0,0" Foreground="{StaticResource Muted}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-                <Border x:Name="SetupCard" Style="{StaticResource Card}" Margin="0,0,0,16" Visibility="Collapsed">
-                    <DockPanel LastChildFill="True">
-                        <Button x:Name="InstallButton" DockPanel.Dock="Right" Content="Download MLPerf Client"
-                                Style="{StaticResource Primary}" Margin="8,0,0,0" Click="InstallClick"/>
-                        <Button x:Name="ReloadButton" DockPanel.Dock="Right" Content="Reload" Margin="8,0,0,0" Click="ReloadClick"/>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="SetupText"/>
-                            <TextBlock x:Name="SetupDetail" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -328,7 +416,7 @@
                     </Border>
                 </Grid>
                 <Border Style="{StaticResource Card}" Margin="0,0,0,12">
-                    <Expander x:Name="HistoryPanel" Header="Run history">
+                    <Expander x:Name="HistoryPanel" Header="Run history" IsExpanded="False">
                         <StackPanel Margin="0,10,0,0">
                             <TextBlock x:Name="HistoryMessage" Foreground="{StaticResource Muted}" Margin="0,0,0,5"/>
                             <ItemsControl x:Name="History">
@@ -371,7 +459,7 @@
                     </Expander>
                 </Border>
                 <Border Style="{StaticResource Card}">
-                    <Expander Header="Advanced">
+                    <Expander x:Name="AdvancedPanel" Header="Advanced" IsExpanded="False">
                         <StackPanel Margin="0,10,0,0">
                             <DockPanel Margin="0,0,0,8">
                                 <Button x:Name="ProbeButton" DockPanel.Dock="Right" Content="Check device" Click="ProbeClick"

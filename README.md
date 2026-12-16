@@ -6,6 +6,8 @@ inference and results. There is no source or library dependency on MLPerf Client
 
 ![MLPerf Runner on macOS, showing the platform benchmark and live system utilization.](docs/images/mlperf-runner-macos.png)
 
+![MLPerf Runner on Windows, showing the WindowsML and IHV benchmark paths and live system utilization.](docs/images/mlperf-runner-windows.png)
+
 ## Run on a Mac
 
 Requires **Apple silicon, macOS 14+, and Xcode 16+ command-line tools** to build.
@@ -171,7 +173,8 @@ Existing run directories are not renamed.
 The Windows frontend is **one `MLPerfRunner.exe`** for x64 and ARM64. It targets
 the .NET Framework 4.8 included even in the original Windows 11 release. There
 are no companion files, app frameworks to install, or elevated permissions needed
-for the UI. The official MLPerf Client still requires supported hardware and
+for the UI: no .NET SDK, modern .NET Desktop Runtime, or separate Visual C++
+Redistributable is needed to launch the frontend. The official MLPerf Client still requires supported hardware and
 drivers, disk space, and the [Visual C++ Redistributable listed by MLCommons](https://mlcommons.org/benchmarks/client/#minimum-system-requirements).
 
 To build the EXE from source, use the .NET 10 SDK from the repository root in
@@ -187,7 +190,9 @@ For distribution, copy only `MLPerfRunner.exe` from that directory.
 When the shared runtime is missing, Windows automatically downloads the pinned
 release for the OS's native architecture and the verified config catalog on
 launch. The download can be cancelled or retried; an existing runtime is never
-replaced automatically. Runtime, shared cache, and run history live under
+replaced automatically. Like the Mac, setup uses only the status bar: download
+progress, verification, installation errors, and Cancel/Retry/Reload controls
+appear there, with no missing-client card on the page. Runtime, shared cache, and run history live under
 `%LOCALAPPDATA%\MLPerf Runner`. Set `MLPERF_RUNTIME_DIR`
 before launching to use an existing installation of the same version and
 architecture. The app does not install into an override.
@@ -235,9 +240,15 @@ accelerators in the config, from the right vendor, or a successful device check.
 Turn it off to browse nonmatching configs. The optional **Check device** can
 probe all packaged suite configs, including ones missed by Windows detection.
 The raw Activity & command log stays in Advanced. The footer shows progress
-and elapsed time. Expand **System utilization** for CPU busy, available RAM,
-GPU and NPU activity, power source, and elapsed time. Unavailable counters
-are muted rather than shown as zero. Run history opens when results are available. **View results** uses the
+and elapsed time. Expand **System utilization** for the Mac-style compact circular
+dials: CPU busy, RAM used (with available GiB beneath), GPU and NPU activity,
+and battery charge with a power-source badge. PCs without a battery show a power
+icon instead. Unavailable counters use muted dashed dials rather than zero;
+a genuine zero remains a measured value. Elapsed time stays in the footer even
+with the panel expanded. **Run history** and **Advanced** start collapsed on first
+launch; their last expanded/collapsed states are saved in
+`%LOCALAPPDATA%\MLPerf Runner\ui-state.json` and restored on the next launch.
+Run history still opens when a benchmark produces results. **View results** uses the
 same layout as the Mac, with visible summary metrics (or agentic category
 metrics when no overall result is reported), a file link per card, and optional
 run details. Deleting a run leaves the cache and runtime alone.
