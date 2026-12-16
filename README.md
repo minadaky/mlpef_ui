@@ -4,6 +4,8 @@ A small, native macOS and Windows frontend for **MLPerf Client 2.5**. SwiftUI
 and WPF own their respective interfaces; the official, unmodified client owns
 inference and results. There is no source or library dependency on MLPerf Client.
 
+![MLPerf Runner on macOS, showing the platform benchmark and live system utilization.](docs/images/mlperf-runner-macos.png)
+
 ## Run on a Mac
 
 Requires **Apple silicon, macOS 14+, and Xcode 16+ command-line tools** to build.
@@ -12,8 +14,9 @@ Requires **Apple silicon, macOS 14+, and Xcode 16+ command-line tools** to build
 bash scripts/build-app.sh --open
 ```
 
-When the runtime is missing, choose **Download MLPerf Client** in the app.
-The native installer downloads the official [2.5 CLI release](https://github.com/mlcommons/mlperf_client/releases/tag/v2.5),
+When the runtime is missing, the app automatically downloads it at launch, without
+a setup screen or confirmation. Progress, errors, cancellation, and retry are shown
+in the bottom status bar. The native installer downloads the official [2.5 CLI release](https://github.com/mlcommons/mlperf_client/releases/tag/v2.5),
 verifies its pinned SHA-256, and installs it under
 `~/Library/Application Support/MLPerf Runner/Runtime/2.5/macos/`, shared across builds
 and worktrees. It also downloads the full upstream config catalog from a pinned source revision,
@@ -39,7 +42,7 @@ same manifest and shared destination; Python 3 is needed only for that script.
 
 - **Compact header:** the logo, app name, and client version sit above the detected
   hardware card, without a marketing headline or client-installed badge. Runtime
-  installation controls appear only when setup is needed.
+  installation runs automatically when needed, with progress in the status bar.
 - **One page, one Mac run:** no sidebar, execution-path picker, model picker, or
   extended-run option. **Run platform benchmark** queues every standard Mac MLX
   config with `--prompts base`, using the official configs without modification.

@@ -41,6 +41,57 @@ func defaultRuntimeUsesSharedStorageAndBundledPinnedManifest() throws {
     #expect(model.setupError != nil)
 }
 
+@Test(.enabled(if: Hardware.detect().architecture == "arm64")) @MainActor
+func launchStartsMissingRuntimeInstallationOnlyOnce() async throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfAutoInstall-\(UUID().uuidString)")
+    let root = RuntimeInstaller.sharedDirectory(storage: storage, version: "2.5")
+    let model = AppModel(root: root, storage: storage)
+    model.prepareRuntime()
+    #expect(model.isInstalling)
+    #expect(!model.canRun)
+    #expect(!model.canCheck)
+    model.prepareRuntime()
+    model.cancelInstallation()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.isInstalling && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!model.isInstalling)
+    #expect(model.installationError == nil)
+    #expect(model.installationMessage.contains("cancelled"))
+    #expect(!FileManager.default.fileExists(atPath: root.path))
+    model.prepareRuntime()
+    #expect(!model.isInstalling)
+    #expect(model.canInstall)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func launchDoesNotReplaceExistingRuntime(ready: Bool) throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfExistingRuntime-\(UUID().uuidString)")
+    let root = RuntimeInstaller.sharedDirectory(storage: storage, version: "2.5")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer {
+        do { try FileManager.default.removeItem(at: storage) }
+        catch { Issue.record(error) }
+    }
+    if ready { try fakeRuntime(at: root) }
+    let model = AppModel(root: root, storage: storage)
+    #expect((model.setupError == nil) == ready)
+    model.prepareRuntime()
+    #expect(!model.isInstalling)
+    #expect(!model.canInstall)
+}
+
+@Test @MainActor
+func launchDoesNotInstallIntoCustomRuntimePath() {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("MLPerfCustomRuntime-\(UUID().uuidString)")
+    let model = AppModel(root: storage.appendingPathComponent("custom-runtime"), storage: storage)
+    model.prepareRuntime()
+    #expect(model.setupError != nil)
+    #expect(!model.isInstalling)
+    #expect(!model.canInstall)
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MLPERF_TEST_RUNTIME_DIR"] != nil))
 @MainActor
 func realDeviceCheckPersistsOutputAndRestoresHistory() async throws {

@@ -88,6 +88,7 @@ final class AppModel {
     var installationFraction: Double?
     var installationError: String?
     @ObservationIgnored private var installationTask: Task<Void, Never>?
+    private var didPrepareRuntime = false
     var configs: [BenchmarkConfig] = []
     var setupError: String?
     var error: String?
@@ -159,6 +160,13 @@ final class AppModel {
     var canInstall: Bool {
         !isInstalling && !isRunning && runtimeManifest != nil && usesSharedRuntime
             && hardware.architecture == "arm64"
+            && !FileManager.default.fileExists(atPath: root.path)
+    }
+
+    func prepareRuntime() {
+        guard !didPrepareRuntime else { return }
+        didPrepareRuntime = true
+        if setupError != nil { installRuntime() }
     }
 
     func installRuntime() {
@@ -169,6 +177,7 @@ final class AppModel {
         installationFraction = nil
         installationTask = Task {
             do {
+                try Task.checkCancellation()
                 try await RuntimeInstaller(manifest: runtimeManifest).install(at: root) { update in
                     await MainActor.run {
                         self.installationMessage = update.message
