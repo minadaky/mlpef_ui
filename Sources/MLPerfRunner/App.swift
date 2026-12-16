@@ -12,6 +12,7 @@ struct MLPerfRunnerApp: App {
             ContentView(model: model)
                 .onAppear {
                     delegate.model = model
+                    model.prepareRuntime()
                     NSApp.setActivationPolicy(.regular)
                     NSApp.applicationIconImage = Branding.dockIcon
                     NSApp.activate(ignoringOtherApps: true)
@@ -58,7 +59,7 @@ private struct AboutView: View {
             Button("View licenses") { model.reveal(model.root.appendingPathComponent("EULA")) }
                 .disabled(model.setupError != nil)
             if model.setupError != nil {
-                Text("Install MLPerf Client to view its bundled licenses.")
+                Text("MLPerf Client must be ready to view its bundled licenses.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -40,7 +40,6 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
                 hardwareCard
-                if let error = model.setupError { setupCard(error) }
                 baseBenchmark
                 history
                 advancedConfigs
@@ -138,7 +137,7 @@ struct ContentView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Platform benchmark").font(.system(size: 19, weight: .semibold))
-                    Text("All standard Mac MLX workloads. No model selection needed.")
+                    Text("All standard mac mlx workloads.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -148,7 +147,7 @@ struct ContentView: View {
             }
             Divider()
             if model.runConfigs.isEmpty {
-                Text("No base configurations are ready. Install the runtime on an Apple-silicon Mac.")
+                Text("Base configurations will appear when MLPerf Client is ready.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("MODELS INCLUDED").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(.secondary)
@@ -286,51 +285,23 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private func setupCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Install MLPerf Client", systemImage: "arrow.down.circle").font(.headline)
-            Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("Downloads the official pinned GitHub release and config catalog, verifies them, and installs them for all builds. No model weights are downloaded.")
-                .font(.caption).foregroundStyle(.secondary)
-            if model.isInstalling {
-                ProgressView(value: model.installationFraction)
-                Text(model.installationMessage).font(.caption)
-            } else if !model.installationMessage.isEmpty {
-                Text(model.installationMessage).font(.caption)
-            }
-            if let error = model.installationError {
-                Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
-            }
-            if !model.usesSharedRuntime {
-                Text("A custom runtime path is configured. Install it separately or remove the override to use the shared installer.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-                if model.isInstalling {
-                    Button("Cancel download") { model.cancelInstallation() }
-                } else {
-                    Button(model.installationError == nil ? "Download MLPerf Client" : "Retry download") {
-                        model.installRuntime()
-                    }
-                    .buttonStyle(.borderedProminent).disabled(!model.canInstall)
-                }
-                Spacer()
-                Button("Show runtime folder") { model.reveal(model.root.deletingLastPathComponent()) }
-                Button("Reload") { model.reloadCatalog() }.disabled(model.isInstalling)
-            }
-        }
-        .padding(18).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-    }
-
     private var bottomBar: some View {
         let context = model.progressContext ?? "Platform · MLX · \(model.runConfigs.count) configs"
+        let status = model.isInstalling ? "Setting up MLPerf Client"
+            : model.installationError != nil ? "MLPerf Client installation failed"
+            : model.setupError != nil ? "MLPerf Client unavailable" : model.status
+        let detail = model.isInstalling ? model.installationMessage
+            : model.installationError
+                ?? (model.setupError != nil && !model.installationMessage.isEmpty ? model.installationMessage : nil)
+                ?? model.setupError ?? model.progressDetail
         return VStack(spacing: 0) {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Circle().fill(accent).frame(width: 6, height: 6)
-                        Text(model.status).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                            .help(model.status)
+                        Circle().fill(model.setupError != nil && !model.isInstalling ? .orange : accent)
+                            .frame(width: 6, height: 6)
+                        Text(status).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            .help(status)
                         if model.progressWarning != nil {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                                 .font(.system(size: 10))
@@ -338,7 +309,7 @@ struct ContentView: View {
                                 .help("Some progress details are unavailable; see Advanced.")
                         }
                     }
-                    if let detail = model.progressDetail {
+                    if let detail {
                         Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                             .help(detail)
                     }
@@ -359,6 +330,15 @@ struct ContentView: View {
                 }
                 .font(.system(size: 10)).foregroundStyle(.secondary)
                 .frame(width: 132, alignment: .trailing)
+                if model.isInstalling {
+                    Button("Cancel") { model.cancelInstallation() }
+                } else if model.setupError != nil {
+                    if model.canInstall {
+                        Button("Retry") { model.installRuntime() }
+                    } else {
+                        Button("Reload") { model.reloadCatalog() }
+                    }
+                }
                 Button {
                     model.metricsExpanded.toggle()
                 } label: {
@@ -381,9 +361,9 @@ struct ContentView: View {
     }
 
     private var edgeProgress: some View {
-        let fraction = model.progressFraction
+        let fraction = model.isInstalling ? model.installationFraction : model.progressFraction
         return GeometryReader { geometry in
-            if model.isRunning {
+            if model.isRunning || model.isInstalling {
                 let width = geometry.size.width
                 ZStack(alignment: .leading) {
                     Rectangle().fill(meterTrack)
@@ -405,9 +385,9 @@ struct ContentView: View {
         .frame(height: 5)
         .clipped()
         .accessibilityRepresentation {
-            if model.isRunning {
+            if model.isRunning || model.isInstalling {
                 ProgressView(value: fraction)
-                    .accessibilityLabel(fraction == nil ? "Run in progress" : "File progress")
+                    .accessibilityLabel(model.isInstalling ? "MLPerf Client setup" : fraction == nil ? "Run in progress" : "File progress")
             }
         }
     }
